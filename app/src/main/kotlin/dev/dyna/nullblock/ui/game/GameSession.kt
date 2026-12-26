@@ -113,7 +113,7 @@ class GameSession(
         if (game.death != null) finish(game)
     }
 
-    override fun onHidden() = fx.cancel()
+    override fun stopFx() = fx.cancel()
 
     private fun finish(game: GameEngine) {
         targeting = Targeting.NONE

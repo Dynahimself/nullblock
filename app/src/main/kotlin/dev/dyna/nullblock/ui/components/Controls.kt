@@ -51,27 +51,46 @@ fun <T> Segmented(
     strong: Boolean = false, style: TextStyle = Type.key, fitted: Boolean = false, icon: ((T) -> Glyph)? = null,
     label: (T) -> String
 ) {
+    Row(modifier.height(height).segments().selectableGroup(), Arrangement.spacedBy(2.dp)) {
+        for (option in options) Segment(option, option == selected, onSelect, strong, style, fitted, icon, label)
+    }
+}
+
+/** The same picker for more choices than one row can hold: [columns] to a row, in one frame. */
+@Composable
+fun <T> SegmentedRows(
+    options: List<T>, selected: T, onSelect: (T) -> Unit, columns: Int, modifier: Modifier = Modifier, rowHeight: Dp = 34.dp,
+    strong: Boolean = false, style: TextStyle = Type.key, label: (T) -> String
+) {
+    Column(modifier.segments().selectableGroup(), Arrangement.spacedBy(2.dp)) {
+        for (row in options.chunked(columns)) Row(Modifier.fillMaxWidth().height(rowHeight), Arrangement.spacedBy(2.dp)) {
+            for (option in row) Segment(option, option == selected, onSelect, strong, style, true, null, label)
+        }
+    }
+}
+
+@Composable
+private fun Modifier.segments(): Modifier {
     val p = LocalPalette.current
-    Row(
-        modifier.height(height).background(p.crust, RoundedCornerShape(11.dp))
-            .border(1.dp, p.hairline, RoundedCornerShape(11.dp)).padding(3.dp).selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    return background(p.crust, RoundedCornerShape(11.dp)).border(1.dp, p.hairline, RoundedCornerShape(11.dp)).padding(3.dp)
+}
+
+@Composable
+private fun <T> RowScope.Segment(option: T, on: Boolean, onSelect: (T) -> Unit, strong: Boolean, style: TextStyle, fitted: Boolean,
+    icon: ((T) -> Glyph)?, label: (T) -> String) {
+    val p = LocalPalette.current
+    // Fitted segments share the row by word length, so the longest one keeps its margins. An icon is worth six letters.
+    val share = if (!fitted) 1f else label(option).length + if (icon == null) 3.2f else 9.2f
+    Box(
+        Modifier.weight(share).fillMaxHeight().clip(RoundedCornerShape(8.dp))
+            .background(if (!on) Color.Transparent else if (strong) p.accent else p.raised)
+            .selectable(on, role = Role.RadioButton) { onSelect(option) },
+        contentAlignment = Alignment.Center
     ) {
-        for (option in options) {
-            val on = option == selected
-            Box(
-                // Fitted segments share the row by word length, so the longest one keeps its margins.
-                Modifier.weight(if (fitted) label(option).length + 3.2f else 1f).fillMaxHeight().clip(RoundedCornerShape(8.dp))
-                    .background(if (!on) Color.Transparent else if (strong) p.accent else p.raised)
-                    .selectable(on, role = Role.RadioButton) { onSelect(option) },
-                contentAlignment = Alignment.Center
-            ) {
-                val ink = if (!on) p.subtext else if (strong) p.ink else p.text
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (icon != null) GlyphIcon(icon(option), if (on && !strong) p.accent else ink, side = 15.dp)
-                    Text(label(option), style = style, maxLines = 1, softWrap = false, color = ink)
-                }
-            }
+        val ink = if (!on) p.subtext else if (strong) p.ink else p.text
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (icon != null) GlyphIcon(icon(option), if (on && !strong) p.accent else ink, side = 14.dp)
+            Text(label(option), style = style, maxLines = 1, softWrap = false, color = ink)
         }
     }
 }

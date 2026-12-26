@@ -284,12 +284,20 @@ class ScreensTest : GraphTest() {
             click("Close")
             click("SETTINGS")
             idle(300)
-            for (text in listOf("Block FX", "Crystal FX", "Off", "Subtle", "Rich", "Hyper")) assertTrue(text, shows(text))
+            for (text in listOf("Block FX", "Crystal FX", "Word FX", "Off", "Subtle", "Rich", "Hyper")) assertTrue(text, shows(text))
+            assertTrue("in the order of the games", bounds("Block FX", true).top < bounds("Crystal FX", true).top &&
+                bounds("Crystal FX", true).top < bounds("Word FX", true).top)
             for (next in CrystalFxDensity.entries) {
                 clickBeside("Crystal FX", next.name.lowercase().replaceFirstChar { it.uppercase() })
                 assertEquals(next, graph.settings.settings.value.crystalFx)
             }
             clickBeside("Crystal FX", "Rich")
+            for (next in WordFxDensity.entries) {
+                clickBeside("Word FX", next.name.lowercase().replaceFirstChar { it.uppercase() })
+                assertEquals(next, graph.settings.settings.value.wordFx)
+            }
+            assertEquals("each game keeps its own", CrystalFxDensity.RICH, graph.settings.settings.value.crystalFx)
+            clickBeside("Word FX", "Rich")
             png("settings")
             drag(540f, 1900f, 540f, 300f)
             touch(MotionEvent.ACTION_UP, 540f, 300f)
@@ -297,7 +305,7 @@ class ScreensTest : GraphTest() {
             assertTrue(shows("RESET ALL STATS"))
             png("extra_settings_data")
             click("RESET ALL STATS")
-            assertTrue(shows("both Block and Crystal, in all 10 modes"))
+            assertTrue(shows("across Block, Crystal and Words, in all 15 modes"))
             click("CANCEL")
             click("Nord")
             click("Wire")

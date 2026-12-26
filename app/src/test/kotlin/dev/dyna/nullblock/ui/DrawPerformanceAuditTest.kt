@@ -16,6 +16,8 @@ import dev.dyna.nullblock.crystal.*
 import dev.dyna.nullblock.ui.crystal.*
 import dev.dyna.nullblock.ui.game.*
 import dev.dyna.nullblock.ui.theme.palette
+import dev.dyna.nullblock.ui.words.*
+import dev.dyna.nullblock.words.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -33,12 +35,16 @@ import java.lang.management.ManagementFactory
 class DrawPerformanceAuditTest {
     // Count application-side draw commands without including Robolectric's native paint shadows.
     // ScreensTest separately exercises the real renderer and pixel output.
-    private class Probe(scope: CanvasDrawScope = CanvasDrawScope()) : DrawScope by scope {
+    private class Probe(canvas: Canvas = silent(), scope: CanvasDrawScope = CanvasDrawScope()) : DrawScope by scope {
         var ops = 0
         var last: DrawStyle? = null
 
         init {
-            scope.drawContext.canvas = object : Canvas by Canvas(android.graphics.Canvas()) {
+            scope.drawContext.canvas = canvas
+        }
+
+        private companion object {
+            fun silent() = object : Canvas by Canvas(android.graphics.Canvas()) {
                 override fun save() {}
                 override fun restore() {}
                 override fun translate(dx: Float, dy: Float) {}
@@ -90,11 +96,24 @@ class DrawPerformanceAuditTest {
         }
     }
 
+    /** The same for letters, which go to the platform's own canvas. It counts them and paints nothing. */
+    private class Paper : android.graphics.Canvas() {
+        var letters = 0
+        override fun save() = 1
+        override fun restore() {}
+        override fun translate(dx: Float, dy: Float) {}
+        override fun scale(sx: Float, sy: Float) {}
+        override fun rotate(degrees: Float) {}
+        override fun drawText(text: CharArray, index: Int, count: Int, x: Float, y: Float, paint: android.graphics.Paint) {
+            letters++
+        }
+    }
+
     private val scope = Probe()
     private val bean = ManagementFactory.getThreadMXBean() as ThreadMXBean
 
     /** Median bytes allocated per frame, once warm. */
-    private fun measure(label: String, frame: DrawScope.(Int) -> Unit): Double {
+    private fun measure(label: String, scope: Probe = this.scope, frame: DrawScope.(Int) -> Unit): Double {
         bean.isThreadAllocatedMemoryEnabled = true
         fun sample(): Long {
             val start = bean.currentThreadAllocatedBytes
@@ -154,6 +173,101 @@ class DrawPerformanceAuditTest {
             assertTrue("crystal $name allocates above probe overhead: $bytes", bytes <= control + 1)
         }
         job.cancel()
+    }
+
+    /** Ten by ten letters, eight pills, runes, a hint and a live swipe, then the brightest find HYPER can throw at them. */
+    @Test fun wordBoardSwipeAndHyperFxDrawAllocations() {
+        val g = WordGeometry(10, 996f, 996f, 3f)
+        val art = WordArt(AppTheme.CATPPUCCIN_MOCHA.palette, g.cell, 3f)
+        // The eighth word crosses a rune, so its rings and its flare are in the picture too.
+        val (game, last) = (1L..500L).firstNotNullOf { seed ->
+            val game = WordEngine.restore(WordEngine(WordRunInfo(WordMode.CIPHER, seed, WordCategory.ARCANA)).snapshot().copy(charge = 100))
+            val puzzle = game.puzzle
+            puzzle.words.indices.firstOrNull { i -> puzzle.words[i].path.cells().count(puzzle::isBonus) >= 2 }?.let { game to it }
+        }
+        for (i in game.puzzle.words.indices) if (i != last && game.foundCount < 7) assertEquals(WordSwipe.FOUND, game.find(i))
+        val open = game.open().first { it != last }
+        val swipe = game.puzzle.words[open].path
+        val fx = WordFxController(RecordingFeedback())
+        val touch = WordTouch()
+        touch.press(swipe.start, 10)
+        assertTrue(touch.drag(g, g.centerX(swipe.end) + 6f, g.centerY(swipe.end) - 4f))
+        assertEquals(swipe, touch.path)
+
+        val paper = Paper()
+        val page = Probe(Canvas(paper))
+        val control = measure("words probe-control") { repeat(16) { drawRect(Color.Black) } }
+        val board = measure("words 10x10 letters, 7 pills, runes", page) {
+            letterWell(art, g, 3f)
+            marks(game, fx, -1f, art, g)
+            letters(game.puzzle.grid, art, g)
+        }
+        assertTrue("every letter is drawn, every frame", paper.letters >= 2560 * 100)
+        val live = measure("words live swipe, ${touch.length} letters", page) {
+            capsule(touch, art, g)
+            fingertip(touch, game.puzzle.grid, art, g)
+            repeat(3) { drawRect(Color.Black) }
+            spell(touch.path, touch.direction, game.puzzle.grid, art.letters, art.palette, art.edge)
+        }
+
+        // Up to where the second rune has gone off and nothing has faded.
+        fx.capture(game)
+        assertEquals(WordSwipe.FOUND, game.find(last))
+        assertEquals(8, game.foundCount)
+        fx.play(WordFxDensity.HYPER, game.events)
+        val clock = BroadcastFrameClock()
+        val job = CoroutineScope(Dispatchers.Unconfined + clock).launch { fx.run() }
+        var nanos = 0L
+        while (fx.clockMs < 150f) {
+            clock.sendFrame(nanos)
+            nanos += 8_000_000
+        }
+        val now = fx.clockMs
+        assertTrue("${fx.shards.count} sparks, ${fx.runes} runes", fx.shards.count >= 20 && fx.runes >= 2)
+        val closing = measure("words 8th pill closing", page) {
+            marks(game, fx, now + (it and 63), art, g)
+            letters(game.puzzle.grid, art, g)
+        }
+        val light = measure("words HYPER light, ${fx.shards.count} sparks, ${fx.runes} runes", page) {
+            drawWordLight(fx, now + (it and 63), art, g)
+        }
+        // All of it at once: the worst frame there is.
+        val all = measure("words everything at once", page) {
+            letterWell(art, g, 3f)
+            marks(game, fx, now + (it and 63), art, g)
+            capsule(touch, art, g)
+            letters(game.puzzle.grid, art, g)
+            fingertip(touch, game.puzzle.grid, art, g)
+            drawWordLight(fx, now + (it and 63), art, g)
+        }
+        for ((name, bytes) in listOf("board" to board, "swipe" to live, "closing pill" to closing, "light" to light, "everything" to all)) {
+            assertTrue("words $name allocates above probe overhead: $bytes against $control", bytes <= control + 1)
+        }
+        job.cancel()
+    }
+
+    @Test fun aWaveChangeDrawAllocations() {
+        val g = WordGeometry(10, 996f, 996f, 3f)
+        val art = WordArt(AppTheme.CATPPUCCIN_MOCHA.palette, g.cell, 3f)
+        val game = WordEngine(WordRunInfo(WordMode.ZEN, 5, WordCategory.NATURE))
+        while (game.open().size > 1) game.find(game.open().first())
+        val fx = WordFxController(RecordingFeedback())
+        fx.capture(game)
+        game.find(game.open().single())
+        fx.play(WordFxDensity.HYPER, game.events, calm = true)
+        val page = Probe(Canvas(Paper()))
+        val control = measure("wave probe-control") { repeat(16) { drawRect(Color.Black) } }
+        val old = measure("words wave leaving", page) {
+            dealLetters(fx, fx.clearedAt + (it and 127), game.puzzle.grid, art, g)
+            drawWordLight(fx, fx.clearedAt + (it and 127), art, g)
+        }
+        val new = measure("words wave arriving", page) {
+            dealLetters(fx, fx.dealtAt + (it and 127), game.puzzle.grid, art, g)
+            repeat(16) { drawRect(Color.Black) }
+        }
+        assertTrue("leaving $old against $control", old <= control + 1)
+        assertTrue("arriving $new against $control", new <= control + 1)
+        fx.cancel()
     }
 
     @Test fun dragAndFullFxDrawAllocations() {

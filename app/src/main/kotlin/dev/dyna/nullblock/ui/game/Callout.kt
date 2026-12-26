@@ -16,6 +16,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import dev.dyna.nullblock.ui.theme.LocalPalette
 import dev.dyna.nullblock.ui.theme.Type
@@ -44,11 +46,12 @@ internal fun BoardCallout(callout: Callout?, clock: () -> Float, centerX: Float,
         CalloutTone.PRISM -> p.prism
     }
     Column(
-        Modifier.layout { measurable, _ ->
+        Modifier.layout { measurable, room ->
             // One line at its natural width, scaled down only when it would overrun the board.
             val placeable = measurable.measure(Constraints())
             val fit = min(1f, (board - cell * .3f) / placeable.width)
-            layout(placeable.width, placeable.height) {
+            // A box wider than its parent would be moved to centre it, and the text along with it.
+            layout(room.constrainWidth(placeable.width), room.constrainHeight(placeable.height)) {
                 val y = top + (callout.row * cell - placeable.height / 2f)
                     .coerceIn(cell * .3f, (board - placeable.height - cell * .3f).coerceAtLeast(cell * .3f))
                 placeable.placeWithLayer((centerX - placeable.width / 2f).roundToInt(), y.roundToInt()) {

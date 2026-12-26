@@ -21,6 +21,7 @@ import dev.dyna.nullblock.AppGraph
 import dev.dyna.nullblock.NullBlockShell
 import dev.dyna.nullblock.telemetry.CrystalStatsFilter
 import dev.dyna.nullblock.telemetry.StatsFilter
+import dev.dyna.nullblock.telemetry.WordStatsFilter
 import dev.dyna.nullblock.ui.components.Glyph
 import dev.dyna.nullblock.ui.components.GlyphIcon
 import dev.dyna.nullblock.ui.components.Sheet
@@ -41,9 +42,16 @@ import dev.dyna.nullblock.ui.stats.ExportFormat
 import dev.dyna.nullblock.ui.stats.LabState
 import dev.dyna.nullblock.ui.stats.LabView
 import dev.dyna.nullblock.ui.stats.TelemetryLab
+import dev.dyna.nullblock.ui.stats.WordLabState
+import dev.dyna.nullblock.ui.stats.WordLabView
+import dev.dyna.nullblock.ui.stats.WordTelemetryLab
 import dev.dyna.nullblock.ui.theme.LocalPalette
 import dev.dyna.nullblock.ui.theme.NullBlockTheme
 import dev.dyna.nullblock.ui.theme.Type
+import dev.dyna.nullblock.ui.words.WordFairnessPage
+import dev.dyna.nullblock.ui.words.WordNewRunSheet
+import dev.dyna.nullblock.ui.words.WordOverCard
+import dev.dyna.nullblock.ui.words.WordScreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -57,14 +65,15 @@ enum class OpenSheet { NONE, FAIRNESS, NEW_RUN }
 
 @Composable
 fun NullBlockRoot(graph: AppGraph, initialTab: Tab = Tab.PLAY, lab: LabState = remember { LabState() },
-    crystalLab: CrystalLabState = remember { CrystalLabState() }) {
+    crystalLab: CrystalLabState = remember { CrystalLabState() }, wordLab: WordLabState = remember { WordLabState() }) {
     val settings by graph.settings.settings.collectAsState()
     val session = graph.session
     val crystals = graph.crystalSession
+    val words = graph.wordSession
     val game = graph.games.game
     var tab by rememberSaveable { mutableStateOf(initialTab) }
     var sheet by rememberSaveable { mutableStateOf(OpenSheet.NONE) }
-    // Settings can open the rules of either game without leaving the one being played.
+    // Settings can open the rules of any game without leaving the one being played.
     var rules by rememberSaveable { mutableStateOf(game) }
     val snackbar = remember { SnackbarHostState() }
 
@@ -72,6 +81,7 @@ fun NullBlockRoot(graph: AppGraph, initialTab: Tab = Tab.PLAY, lab: LabState = r
     LaunchedEffect(graph, shown) { graph.show(shown) }
     Notices(session, snackbar)
     Notices(crystals, snackbar)
+    Notices(words, snackbar)
     val tell = { text: String -> session.notice = text }
     val export = rememberExporter(graph, tell)
     val pick = { next: ActiveGame -> graph.games.game = next }
@@ -89,35 +99,48 @@ fun NullBlockRoot(graph: AppGraph, initialTab: Tab = Tab.PLAY, lab: LabState = r
         val p = LocalPalette.current
         BackHandler(tab != Tab.PLAY) { tab = Tab.PLAY }
         Box(Modifier.fillMaxSize().background(p.base)) {
-            val ready = if (game == ActiveGame.BLOCK) session.engine != null else crystals.engine != null
+            val ready = when (game) {
+                ActiveGame.BLOCK -> session.engine != null
+                ActiveGame.CRYSTAL -> crystals.engine != null
+                ActiveGame.WORDS -> words.engine != null
+            }
             if (!ready && tab == Tab.PLAY) {
                 NullBlockShell()
             } else {
                 Column(Modifier.fillMaxSize().statusBarsPadding()) {
                     val page = Modifier.weight(1f)
+                    val seeds = { open(OpenSheet.FAIRNESS) }
+                    val fresh = { open(OpenSheet.NEW_RUN) }
                     when (tab) {
-                        Tab.PLAY -> if (game == ActiveGame.BLOCK) {
-                            GameScreen(session, settings, pick, { open(OpenSheet.FAIRNESS) }, { open(OpenSheet.NEW_RUN) }, page)
-                        } else {
-                            CrystalScreen(crystals, settings, pick, { open(OpenSheet.FAIRNESS) }, { open(OpenSheet.NEW_RUN) }, page)
+                        Tab.PLAY -> when (game) {
+                            ActiveGame.BLOCK -> GameScreen(session, settings, pick, seeds, fresh, page)
+                            ActiveGame.CRYSTAL -> CrystalScreen(crystals, settings, pick, seeds, fresh, page)
+                            ActiveGame.WORDS -> WordScreen(words, settings, pick, seeds, fresh, page)
                         }
-                        Tab.TELEMETRY -> if (game == ActiveGame.BLOCK) {
-                            TelemetryLab(lab, graph.telemetry, export.block, { run ->
+                        Tab.TELEMETRY -> when (game) {
+                            ActiveGame.BLOCK -> TelemetryLab(lab, graph.telemetry, export.block, { run ->
                                 session.replay(run)
                                 play(ActiveGame.BLOCK)
                             }, tell, page, pick)
-                        } else {
-                            CrystalTelemetryLab(crystalLab, graph.crystalTelemetry, export.crystal, { run ->
+                            ActiveGame.CRYSTAL -> CrystalTelemetryLab(crystalLab, graph.crystalTelemetry, export.crystal, { run ->
                                 crystals.replay(run)
                                 play(ActiveGame.CRYSTAL)
                             }, tell, page, pick)
+                            ActiveGame.WORDS -> WordTelemetryLab(wordLab, graph.wordTelemetry, export.words, { run ->
+                                words.replay(run)
+                                play(ActiveGame.WORDS)
+                            }, tell, page, pick)
                         }
                         Tab.SETTINGS -> SettingsScreen(graph.settings, graph.feedback, game, { which, format ->
-                            if (which == ActiveGame.BLOCK) export.block(format, StatsFilter())
-                            else export.crystal(format, CrystalStatsFilter())
-                        }, { open(OpenSheet.FAIRNESS) }, {
+                            when (which) {
+                                ActiveGame.BLOCK -> export.block(format, StatsFilter())
+                                ActiveGame.CRYSTAL -> export.crystal(format, CrystalStatsFilter())
+                                ActiveGame.WORDS -> export.words(format, WordStatsFilter())
+                            }
+                        }, seeds, {
                             lab.openRun = null
                             crystalLab.openRun = null
+                            wordLab.openRun = null
                             graph.resetAll { ok -> if (ok) tell("All stats deleted") }
                         }, page)
                     }
@@ -125,12 +148,19 @@ fun NullBlockRoot(graph: AppGraph, initialTab: Tab = Tab.PLAY, lab: LabState = r
                 }
             }
             if (tab == Tab.PLAY) Results(graph, game) { run ->
-                if (game == ActiveGame.BLOCK) {
-                    lab.view = LabView.RUNS
-                    lab.openRun = run
-                } else {
-                    crystalLab.view = CrystalLabView.RUNS
-                    crystalLab.openRun = run
+                when (game) {
+                    ActiveGame.BLOCK -> {
+                        lab.view = LabView.RUNS
+                        lab.openRun = run
+                    }
+                    ActiveGame.CRYSTAL -> {
+                        crystalLab.view = CrystalLabView.RUNS
+                        crystalLab.openRun = run
+                    }
+                    ActiveGame.WORDS -> {
+                        wordLab.view = WordLabView.RUNS
+                        wordLab.openRun = run
+                    }
                 }
                 tab = Tab.TELEMETRY
             }
@@ -140,10 +170,17 @@ fun NullBlockRoot(graph: AppGraph, initialTab: Tab = Tab.PLAY, lab: LabState = r
                 OpenSheet.FAIRNESS -> Sheet("Seed and fairness", close) {
                     if (tab == Tab.SETTINGS) GameSwitcher(rules, { rules = it }, Modifier.fillMaxWidth().padding(bottom = 14.dp), 40.dp)
                     val another = { sheet = OpenSheet.NEW_RUN }
-                    if (rules == ActiveGame.BLOCK) FairnessPage(session, another) else CrystalFairnessPage(crystals, another)
+                    when (rules) {
+                        ActiveGame.BLOCK -> FairnessPage(session, another)
+                        ActiveGame.CRYSTAL -> CrystalFairnessPage(crystals, another)
+                        ActiveGame.WORDS -> WordFairnessPage(words, another)
+                    }
                 }
-                OpenSheet.NEW_RUN -> if (rules == ActiveGame.BLOCK) NewRunSheet(session, close) { play(ActiveGame.BLOCK) }
-                    else CrystalNewRunSheet(crystals, close) { play(ActiveGame.CRYSTAL) }
+                OpenSheet.NEW_RUN -> when (rules) {
+                    ActiveGame.BLOCK -> NewRunSheet(session, close) { play(ActiveGame.BLOCK) }
+                    ActiveGame.CRYSTAL -> CrystalNewRunSheet(crystals, close) { play(ActiveGame.CRYSTAL) }
+                    ActiveGame.WORDS -> WordNewRunSheet(words, close) { play(ActiveGame.WORDS) }
+                }
             }
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 64.dp)) {
                 Snackbar(it, containerColor = p.raised, contentColor = p.text, shape = RoundedCornerShape(12.dp))
@@ -152,7 +189,7 @@ fun NullBlockRoot(graph: AppGraph, initialTab: Tab = Tab.PLAY, lab: LabState = r
     }
 }
 
-/** Both sessions share one snackbar. A newer notice replaces the one on screen. */
+/** All sessions share one snackbar. A newer notice replaces the one on screen. */
 @Composable
 private fun Notices(source: LiveSession, snackbar: SnackbarHostState) {
     val scope = rememberCoroutineScope()
@@ -167,19 +204,28 @@ private fun Notices(source: LiveSession, snackbar: SnackbarHostState) {
 }
 
 @Composable
-private fun Results(graph: AppGraph, game: ActiveGame, onInspect: (String) -> Unit) {
-    if (game == ActiveGame.BLOCK) {
+private fun Results(graph: AppGraph, game: ActiveGame, onInspect: (String) -> Unit) = when (game) {
+    ActiveGame.BLOCK -> {
         val session = graph.session
         val report = session.report ?: return
         val delay = resultsDelay(report, session.resultsHidden) { 0 } ?: return
         GameOverCard(report, session::playAgain, { session.replay(report.info) }, { onInspect(report.info.runId) },
             { session.resultsHidden = true }, { session.notice = "Seed copied" }, delay)
-    } else {
+    }
+    ActiveGame.CRYSTAL -> {
         val session = graph.crystalSession
         val report = session.report ?: return
         // Coming back to a finished board, there is no chain left to wait for.
         val delay = resultsDelay(report, session.resultsHidden) { if (session.fx.settled) 0 else report.revealMs } ?: return
         CrystalOverCard(report, delay, session::playAgain, { session.replay(report.info) }, { onInspect(report.info.runId) },
+            { session.resultsHidden = true }, { session.notice = "Seed copied" })
+    }
+    ActiveGame.WORDS -> {
+        val session = graph.wordSession
+        val report = session.report ?: return
+        // A solved board glows first. Its length is zero again once that has been seen.
+        val delay = resultsDelay(report, session.resultsHidden) { session.fx.durationMs.toInt() } ?: return
+        WordOverCard(report, delay, session::playAgain, { session.replay(report.info) }, { onInspect(report.info.runId) },
             { session.resultsHidden = true }, { session.notice = "Seed copied" })
     }
 }
@@ -215,7 +261,8 @@ private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit) {
     }
 }
 
-private class Exporter(val block: (ExportFormat, StatsFilter) -> Unit, val crystal: (ExportFormat, CrystalStatsFilter) -> Unit)
+private class Exporter(val block: (ExportFormat, StatsFilter) -> Unit, val crystal: (ExportFormat, CrystalStatsFilter) -> Unit,
+    val words: (ExportFormat, WordStatsFilter) -> Unit)
 
 /** System file picker, then a stream straight from SQLite to the chosen document. */
 @Composable
@@ -227,10 +274,14 @@ private fun rememberExporter(graph: AppGraph, report: (String) -> Unit): Exporte
     var source by rememberSaveable { mutableStateOf(ActiveGame.BLOCK) }
     var blockFilter by remember { mutableStateOf(StatsFilter()) }
     var crystalFilter by remember { mutableStateOf(CrystalStatsFilter()) }
+    var wordFilter by remember { mutableStateOf(WordStatsFilter()) }
     suspend fun write(out: OutputStream, format: ExportFormat) {
         val json = format == ExportFormat.JSON
-        if (source == ActiveGame.BLOCK) with(graph.telemetry.exporter) { if (json) json(out, blockFilter) else csv(out, blockFilter) }
-        else with(graph.crystalTelemetry.exporter) { if (json) json(out, crystalFilter) else csv(out, crystalFilter) }
+        when (source) {
+            ActiveGame.BLOCK -> with(graph.telemetry.exporter) { if (json) json(out, blockFilter) else csv(out, blockFilter) }
+            ActiveGame.CRYSTAL -> with(graph.crystalTelemetry.exporter) { if (json) json(out, crystalFilter) else csv(out, crystalFilter) }
+            ActiveGame.WORDS -> with(graph.wordTelemetry.exporter) { if (json) json(out, wordFilter) else csv(out, wordFilter) }
+        }
     }
     val launchers = ExportFormat.entries.map { format ->
         rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(format.mime)) { uri ->
@@ -266,6 +317,9 @@ private fun rememberExporter(graph: AppGraph, report: (String) -> Unit): Exporte
     }, { format, filter ->
         crystalFilter = filter
         launch(ActiveGame.CRYSTAL, format)
+    }, { format, filter ->
+        wordFilter = filter
+        launch(ActiveGame.WORDS, format)
     })
 }
 

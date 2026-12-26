@@ -86,7 +86,7 @@ internal fun EmblemFigure(value: String) =
 internal const val RESULTS_DELAY_MS = 480
 
 /**
- * The one results card, for both games. It arrives after the last effect has played, so the final
+ * The one results card, for every game. It arrives after the last effect has played, so the final
  * move is seen before the score. [report] only keys the entrance, [delayMs] holds it back.
  */
 @Composable

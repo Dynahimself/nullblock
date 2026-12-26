@@ -1,0 +1,300 @@
+package dev.dyna.nullblock.ui.words
+
+import android.graphics.Typeface
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import dev.dyna.nullblock.ui.game.BoardCallout
+import dev.dyna.nullblock.ui.theme.LocalPalette
+import dev.dyna.nullblock.ui.theme.Palette
+import dev.dyna.nullblock.words.WordAbility
+import dev.dyna.nullblock.words.WordDirection
+import dev.dyna.nullblock.words.WordEngine
+import dev.dyna.nullblock.words.WordFairnessSpec
+import dev.dyna.nullblock.words.WordGrid
+import dev.dyna.nullblock.words.WordPath
+import dev.dyna.nullblock.words.WordPuzzle
+
+/**
+ * The letter board in layers, each re-recorded only by the state it reads: the empty well never,
+ * the pills and the letters when a word is found or a wave changes, the capsule while a finger
+ * drags it, the light while it glows. Everything a letter could be confused by lies below it.
+ */
+@Composable
+fun WordPlayfield(session: WordSession, touch: WordTouch, modifier: Modifier = Modifier) {
+    val palette = LocalPalette.current
+    val density = LocalDensity.current.density
+    val fx = session.fx
+    val size = session.engine?.info?.mode?.size ?: return
+
+    BoxWithConstraints(modifier.semantics { contentDescription = describe(session) }) {
+        val width = constraints.maxWidth.toFloat()
+        val height = constraints.maxHeight.toFloat()
+        val geometry = remember(size, width, height, density) { WordGeometry(size, width, height, density) }
+        val art = rememberWordArt(geometry.cell, density)
+        // Read at event time: a layout change must not restart a gesture in progress.
+        val currentGeometry by rememberUpdatedState(geometry)
+
+        // A swipe belongs to the board it began on. Leaving, a new run and the final bell all drop it.
+        DisposableEffect(session.active, session.engine, session.report == null) { onDispose { touch.clear() } }
+        val trigger = fx.trigger
+        LaunchedEffect(fx, trigger) { fx.run(trigger) }
+
+        val layer = Modifier.fillMaxSize().graphicsLayer()
+        Box(Modifier.fillMaxSize().wordInput(session, touch) { currentGeometry }) {
+            Canvas(layer) { letterWell(art, geometry, density) }
+            Box(Modifier.fillMaxSize().graphicsLayer {
+                val now = fx.clockMs
+                translationX = fx.shake(now, vertical = false) * density
+                translationY = fx.shake(now, vertical = true) * density
+            }) {
+                Canvas(layer) {
+                    session.revision
+                    fx.trigger
+                    val dealing = fx.dealMs
+                    val closing = fx.pillMs
+                    val solved = fx.solved
+                    if (dealing >= 0f && solved != null) solvedMarks(solved, fx, dealing, art, geometry)
+                    else session.engine?.let { marks(it, fx, closing, art, geometry) }
+                }
+                Canvas(layer) { capsule(touch, art, geometry) }
+                Canvas(layer) {
+                    session.revision
+                    val dealing = fx.dealMs
+                    session.engine?.let {
+                        if (dealing >= 0f) dealLetters(fx, dealing, it.puzzle.grid, art, geometry)
+                        else letters(it.puzzle.grid, art, geometry)
+                    }
+                }
+                Canvas(layer) { session.engine?.let { fingertip(touch, it.puzzle.grid, art, geometry) } }
+                Canvas(layer) {
+                    fx.trigger
+                    val now = fx.clockMs
+                    if (now >= 0f) drawWordLight(fx, now, art, geometry)
+                }
+            }
+            BoardCallout(fx.callout?.takeIf { it.row != WordFxController.SLOT }, { fx.clockMs }, geometry.wellLeft + geometry.well / 2, geometry.boardTop, geometry.board,
+                geometry.cell)
+        }
+    }
+}
+
+private fun describe(session: WordSession): String {
+    val hud = session.hud
+    return "Letter board, ${hud.found} of ${hud.target} words found"
+}
+
+// Input
+
+/**
+ * One finger, one straight line. The path follows the nearest of the eight rays, and what is lit when
+ * the finger leaves is what counts. One or two letters are a slip and never reach the engine.
+ */
+private fun Modifier.wordInput(session: WordSession, touch: WordTouch, geometry: () -> WordGeometry): Modifier =
+    pointerInput(session, touch) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val cell = geometry().cellAt(down.position.x, down.position.y)
+            if (cell < 0 || !session.canPlay) return@awaitEachGesture
+            down.consume()
+            session.fx.land()
+            touch.press(cell, geometry().size)
+            session.traced()
+            try {
+                while (true) {
+                    val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                    // A system cancel arrives as a release that is already consumed. Never act on it.
+                    if (change.isConsumed && !change.pressed) break
+                    change.consume()
+                    if (!change.pressed) {
+                        val path = touch.path
+                        touch.clear()
+                        if (path.length >= WordFairnessSpec.minSwipe) session.swipe(path, change.uptimeMillis - down.uptimeMillis)
+                        break
+                    }
+                    if (touch.drag(geometry(), change.position.x, change.position.y)) session.traced()
+                }
+            } finally {
+                touch.clear()
+            }
+        }
+    }
+
+// Drawing
+
+/** The recessed page. A fine dot at every crossing keeps rows and columns apart without boxing the letters in. */
+internal fun DrawScope.letterWell(art: WordArt, g: WordGeometry, density: Float) {
+    val p = art.palette
+    val corner = CornerRadius(g.corner)
+    drawRoundRect(p.well, Offset(g.wellLeft, g.wellTop), Size(g.well, g.well), corner)
+    drawRoundRect(p.hairline, Offset(g.wellLeft, g.wellTop), Size(g.well, g.well), corner, art.rim)
+    for (row in 1 until g.size) for (col in 1 until g.size)
+        drawCircle(p.raised, .9f * density, Offset(g.boardLeft + col * g.cell, g.boardTop + row * g.cell), alpha = .8f)
+}
+
+internal fun DrawScope.letters(grid: WordGrid, art: WordArt, g: WordGeometry) {
+    val color = art.palette.text
+    with(art.letters) { for (i in 0 until g.size * g.size) letter(grid.letter(i), g.centerX(i), g.centerY(i), color) }
+}
+
+/** Runes, then the pills of found words, then what the abilities have shown of the others. */
+internal fun DrawScope.marks(engine: WordEngine, fx: WordFxController, closingMs: Float, art: WordArt, g: WordGeometry) {
+    val puzzle = engine.puzzle
+    if (puzzle.grid.size != g.size) return
+    for (i in puzzle.bonusCells.indices) {
+        val cell = puzzle.bonusCells[i]
+        with(art) { rune(g.centerX(cell), g.centerY(cell), alpha = if (spent(engine, cell)) .4f else 1f) }
+    }
+    for (i in puzzle.words.indices) {
+        val slot = engine.slot(i)
+        if (slot < 0) continue
+        val path = puzzle.words[i].path
+        if (closingMs >= 0f && i == fx.foundIndex) closing(fx, closingMs, art, g) else foundPill(path, slot, 1f, art, g)
+    }
+    for (i in puzzle.words.indices) if (engine.reveal(i) > 0 && !engine.isFound(i)) hint(puzzle, i, engine.reveal(i), art, g)
+}
+
+private fun spent(engine: WordEngine, cell: Int): Boolean {
+    for (i in engine.puzzle.words.indices) if (engine.isFound(i) && cell in engine.puzzle.words[i].path) return true
+    return false
+}
+
+internal fun DrawScope.foundPill(path: WordPath, slot: Int, alpha: Float, art: WordArt, g: WordGeometry) {
+    val hue = art.palette.blocks[slot]
+    along(path, 0f, path.length - 1f, WordArt.FOUND, hue, .24f * alpha, art, g)
+    along(path, 0f, path.length - 1f, WordArt.FOUND, hue, .85f * alpha, art, g, art.edge)
+}
+
+/** The swiped capsule hardens into the word's own colour from the first letter to the last. */
+private fun DrawScope.closing(fx: WordFxController, now: Float, art: WordArt, g: WordGeometry) {
+    val t = unit(now, 0f, fx.tier.lock)
+    val p = art.palette
+    val end = fx.found.length - 1f
+    val hue = p.blocks[fx.slot]
+    if (fx.tier.punch == 0f) {
+        foundPill(fx.found, fx.slot, t, art, g)
+        return
+    }
+    val swell = WordArt.LIVE + (WordArt.FOUND - WordArt.LIVE) * t
+    along(fx.found, 0f, end, swell, p.accent, .3f * (1 - t), art, g)
+    along(fx.found, 0f, end * t, swell, hue, .24f + .3f * (1 - t), art, g)
+    along(fx.found, 0f, end * t, swell, hue, .85f, art, g, art.edge)
+}
+
+internal fun DrawScope.solvedMarks(solved: WordPuzzle, fx: WordFxController, now: Float, art: WordArt, g: WordGeometry) {
+    val alpha = 1 - unit(now, fx.clearedAt, fx.tier.fade * .7f)
+    if (alpha <= 0f) return
+    for (i in solved.words.indices) {
+        val path = solved.words[i].path
+        if (now < fx.tier.lock && i == fx.foundIndex) closing(fx, now, art, g)
+        else foundPill(path, fx.solvedSlots[i].coerceAtLeast(0), alpha, art, g)
+    }
+}
+
+/** What stays on the board after a hint. The player still has to make the swipe. */
+private fun DrawScope.hint(puzzle: WordPuzzle, index: Int, level: Int, art: WordArt, g: WordGeometry) {
+    val path = puzzle.words[index].path
+    val p = art.palette
+    if (level >= WordAbility.SOLAR_SWEEP.level) {
+        along(path, 0f, path.length - 1f, WordArt.LIVE, p.nova, .17f, art, g)
+        along(path, 0f, path.length - 1f, WordArt.LIVE, p.nova, .5f, art, g, art.hair)
+    } else if (level >= WordAbility.HINT_LETTER.level) {
+        along(path, 0f, 1f, WordArt.LIVE, p.ember, .28f, art, g)
+        along(path, 0f, 1f, WordArt.LIVE, p.ember, .75f, art, g, art.hair)
+    }
+    val tint = when (level) {
+        1 -> p.prism
+        2 -> p.ember
+        else -> p.nova
+    }
+    with(art) { beacon(g.centerX(path.start), g.centerY(path.start), tint) }
+}
+
+/** The live swipe, under the letters it takes in. It turns from grey to the accent once it is long enough to count. */
+internal fun DrawScope.capsule(touch: WordTouch, art: WordArt, g: WordGeometry) {
+    val path = touch.path
+    if (!path.exists) return
+    val p = art.palette
+    val counts = path.length >= WordFairnessSpec.minSwipe
+    val tint = if (counts) p.accent else p.subtext
+    along(path, 0f, touch.reach, WordArt.LIVE, tint, if (counts) .34f else .22f, art, g)
+    along(path, 0f, touch.reach, WordArt.LIVE, tint, .95f, art, g, art.edge)
+}
+
+/** The letter under the finger, lifted off the page and lit from behind. */
+internal fun DrawScope.fingertip(touch: WordTouch, grid: WordGrid, art: WordArt, g: WordGeometry) {
+    val path = touch.path
+    if (!path.exists) return
+    val p = art.palette
+    val counts = path.length >= WordFairnessSpec.minSwipe
+    val tint = if (counts) p.accent else p.subtext
+    val ray = path.direction
+    // The glow leans after the finger. The disc snaps to its letter, so what is lit is what counts.
+    val glow = Offset(g.centerX(path.start) + ray.dc * g.cell * touch.reach, g.centerY(path.start) + ray.dr * g.cell * touch.reach)
+    drawCircle(tint, g.cell * .74f, glow, .12f)
+    drawCircle(tint, g.cell * .6f, glow, .2f)
+    val x = g.centerX(path.end)
+    val y = g.centerY(path.end)
+    drawCircle(tint, g.cell * .47f, Offset(x, y))
+    with(art.letters) { letter(grid.letter(path.end), x, y, p.ink, scale = 1.16f) }
+}
+
+/**
+ * The letters in the finger's path, spelled out above the board where the hand does not cover
+ * them. An arrow in front says the swipe runs against the grain of reading, and which way. It is
+ * drawn and not composed, so following a finger costs one small canvas.
+ */
+@Composable
+internal fun LiveSelection(session: WordSession, touch: WordTouch, modifier: Modifier = Modifier) {
+    val p = LocalPalette.current
+    val density = LocalDensity.current.density
+    val face = remember(density) { LetterFace(16 * density, face = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)) }
+    val edge = remember(density) { Stroke(1.5f * density) }
+    Canvas(modifier) {
+        val path = touch.path
+        val grid = session.engine?.puzzle?.grid
+        if (path.exists && grid != null) spell(path, touch.direction, grid, face, p, edge)
+    }
+}
+
+internal fun DrawScope.spell(path: WordPath, ray: WordDirection?, grid: WordGrid, face: LetterFace, p: Palette, edge: Stroke) {
+    val against = ray?.isReverse == true
+    val step = minOf(19.dp.toPx(), (size.width - 60.dp.toPx()) / path.length)
+    val arrow = if (against) 22.dp.toPx() else 0f
+    val wide = path.length * step + arrow + 20.dp.toPx()
+    val left = (size.width - wide) / 2
+    val counts = path.length >= WordFairnessSpec.minSwipe
+    val corner = CornerRadius(size.height / 2)
+    drawRoundRect(if (counts) p.wash(p.accent, .24f) else p.card, Offset(left, 0f), Size(wide, size.height), corner)
+    drawRoundRect(if (counts) p.accent else p.hairline, Offset(left, 0f), Size(wide, size.height), corner, edge)
+    val y = size.height / 2
+    val hinge = left + 21.dp.toPx()
+    if (against) withTransform({
+        translate(hinge, y)
+        rotate(ray.degrees, Offset.Zero)
+    }) {
+        val tip = 6.dp.toPx()
+        val line = 2.dp.toPx()
+        drawLine(p.accent, Offset(-tip, 0f), Offset(tip, 0f), line, StrokeCap.Round)
+        drawLine(p.accent, Offset(tip, 0f), Offset(tip * .3f, -tip * .7f), line, StrokeCap.Round)
+        drawLine(p.accent, Offset(tip, 0f), Offset(tip * .3f, tip * .7f), line, StrokeCap.Round)
+    }
+    val first = left + 10.dp.toPx() + arrow + step / 2
+    with(face) { for (i in 0 until path.length) letter(grid.letter(path[i]), first + i * step, y, if (counts) p.text else p.subtext) }
+}

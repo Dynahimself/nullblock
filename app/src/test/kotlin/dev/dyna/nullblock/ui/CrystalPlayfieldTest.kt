@@ -292,7 +292,7 @@ class CrystalPlayfieldTest : GraphTest() {
             assertTrue(name, s.fx.settled)
             assertNull(name, s.fx.callout)
             assertEquals(name, 0, s.fx.shards.count + s.fx.lights.count)
-            pumpUntil(name) { !s.busy && !graph.session.busy }
+            pumpUntil(name) { !s.busy && !graph.session.busy && !graph.wordSession.busy }
             idle(4000)
             assertFalse("$name: a stale swap ran", stale)
             assertEquals("$name is silent", emptyList<Sfx>(), feedback.sounds)

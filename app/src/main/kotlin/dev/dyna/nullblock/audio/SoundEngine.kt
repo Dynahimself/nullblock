@@ -41,7 +41,7 @@ class SoundEngine(
 ) {
     private val cache = context.applicationContext.cacheDir
     /** Renamed whenever a clip changes, so an upgrade never plays stale or missing sounds. */
-    private val folder = File(cache, "sfx_v2")
+    private val folder = File(cache, "sfx_v3")
     private val clips = IntArray(Sfx.entries.size)
     private val ready = BooleanArray(Sfx.entries.size)
     private val streams = IntArray(STREAMS)
@@ -71,7 +71,7 @@ class SoundEngine(
                 val files = withContext(Dispatchers.Default) {
                     // A rapid OFF/ON may overlap the last atomic file rename.
                     synchronized(folder) {
-                        File(cache, "sfx_v1").deleteRecursively()
+                        for (old in listOf("sfx_v1", "sfx_v2")) File(cache, old).deleteRecursively()
                         prepare(folder) { ensureActive() }
                     }
                 }
@@ -107,7 +107,7 @@ class SoundEngine(
         val gain = settings.value.audio.gain
         val target = pool ?: return
         if (gain == 0f || !audible || !ready[sfx.ordinal]) return
-        val priority = if (sfx == Sfx.GRID_TICK) 0 else 1
+        val priority = if (sfx == Sfx.GRID_TICK || sfx == Sfx.WORD_TICK) 0 else 1
         val stream = target.play(clips[sfx.ordinal], gain, gain, priority, 0, 1f)
         if (stream != 0) {
             streams[next] = stream

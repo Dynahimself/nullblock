@@ -71,7 +71,7 @@ fun NewRunSheet(session: GameSession, onDismiss: () -> Unit, onStarted: () -> Un
 }
 
 /**
- * The part of a new run both games share. [daily] is the day's fixed seed code, or null where any
+ * The part of a new run all games share. [daily] is the day's fixed seed code, or null where any
  * seed goes. [onStart] receives null when the player leaves the seed to chance. [endsAt] is the
  * score of the unfinished run this one would replace.
  */

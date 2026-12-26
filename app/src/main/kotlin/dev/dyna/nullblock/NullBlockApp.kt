@@ -14,10 +14,13 @@ import dev.dyna.nullblock.data.TelemetryRepository
 import dev.dyna.nullblock.data.WordTelemetryRepository
 import dev.dyna.nullblock.ui.ActiveGame
 import dev.dyna.nullblock.ui.GameMemory
+import dev.dyna.nullblock.ui.LiveSession
 import dev.dyna.nullblock.ui.crystal.CrystalModeMemory
 import dev.dyna.nullblock.ui.crystal.CrystalSession
 import dev.dyna.nullblock.ui.game.GameSession
 import dev.dyna.nullblock.ui.game.ModeMemory
+import dev.dyna.nullblock.ui.words.WordModeMemory
+import dev.dyna.nullblock.ui.words.WordSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -46,35 +49,47 @@ class AppGraph(
     val games = GameMemory(context)
     val session = GameSession(telemetry, settings.settings, this.feedback, ModeMemory(context), scope, clock)
     val crystalSession = CrystalSession(crystalTelemetry, settings.settings, this.feedback, CrystalModeMemory(context), scope, clock)
+    val wordSession = WordSession(wordTelemetry, settings.settings, this.feedback, WordModeMemory(context), scope, clock)
 
     init {
         show(games.game)
     }
 
+    fun live(game: ActiveGame): LiveSession = when (game) {
+        ActiveGame.BLOCK -> session
+        ActiveGame.CRYSTAL -> crystalSession
+        ActiveGame.WORDS -> wordSession
+    }
+
     fun start() {
         session.start()
         crystalSession.start()
+        wordSession.start()
     }
 
     fun setResumed(value: Boolean) {
-        session.setResumed(value)
-        crystalSession.setResumed(value)
+        for (game in ActiveGame.entries) live(game).setResumed(value)
     }
 
     /**
-     * The one board on screen, or null while a page or sheet covers it. The old board banks its time
-     * and stops before the new one starts, so at most one clock ever runs.
+     * The one board on screen, or null while a page or sheet covers it. The other boards bank their
+     * time, save and fall silent before this one starts, so at most one clock ever runs.
      */
     fun show(game: ActiveGame?) {
-        if (game != ActiveGame.BLOCK) session.setVisible(false)
-        if (game != ActiveGame.CRYSTAL) crystalSession.setVisible(false)
-        if (game == ActiveGame.BLOCK) session.setVisible(true)
-        if (game == ActiveGame.CRYSTAL) crystalSession.setVisible(true)
+        for (other in ActiveGame.entries) if (other != game) with(live(other)) {
+            setVisible(false)
+            stopFx()
+        }
+        if (game != null) live(game).setVisible(true)
     }
 
-    /** Wipes both games. [done] hears true only when nothing at all is left. */
-    fun resetAll(done: (Boolean) -> Unit) = session.resetAll { block ->
-        crystalSession.resetAll { crystal -> done(block && crystal) }
+    /** Wipes all three games. [done] hears true only when nothing at all is left. */
+    fun resetAll(done: (Boolean) -> Unit) {
+        // They are wiped one after another. None of them plays on while it waits for its turn.
+        for (game in ActiveGame.entries) live(game).stopFx()
+        session.resetAll { block ->
+            crystalSession.resetAll { crystal -> wordSession.resetAll { words -> done(block && crystal && words) } }
+        }
     }
 
     /** For short-lived hosts such as the screenshot harness. Activities share the live graph. */

@@ -90,8 +90,30 @@ class AudioTest {
         assertEquals("one clip per name", Sfx.entries.size, Sfx.entries.map { Synth.render(it).toList() }.toSet().size)
     }
 
+    @Test fun wordsClimbTheirOwnHarpScale() {
+        val notes = listOf(349.23, 392.0, 440.0, 523.25, 587.33, 698.46, 783.99, 880.0)
+        for (streak in 1..8) {
+            val pcm = Synth.render(Sfx.wordFind(streak))
+            assertEquals("streak $streak", streak - 1, notes.indices.maxBy { tone(pcm, notes[it]) })
+            // A string's overtones are whole numbers. A marimba's 3.93 and a glass rim's 2.76 are not in it.
+            assertTrue("streak $streak", tone(pcm, notes[streak - 1] * 3) > 4 * tone(pcm, notes[streak - 1] * 2.756))
+            assertTrue("streak $streak", tone(pcm, notes[streak - 1] * 3) > 4 * tone(pcm, notes[streak - 1] * 3.93))
+        }
+        assertEquals(Sfx.WORD_FIND_1, Sfx.wordFind(0))
+        assertEquals(Sfx.WORD_FIND_8, Sfx.wordFind(40))
+        val words = Sfx.entries.filter { it.name.startsWith("WORD_") }
+        assertEquals("tick, eight finds, a miss, a rune, a hint, a wave and the end", 14, words.size)
+        // The one clip that repeats under the finger stays shorter and quieter than everything it leads to.
+        val tick = Synth.render(Sfx.WORD_TICK)
+        for (sfx in words - Sfx.WORD_TICK) {
+            val pcm = Synth.render(sfx)
+            assertTrue(sfx.name, tick.size * 5 < pcm.size)
+            assertTrue(sfx.name, tick.maxOf { abs(it.toInt()) } * 2 < pcm.maxOf { abs(it.toInt()) })
+        }
+    }
+
     @Test fun clipsAreWrittenOnceAndHalfWrittenOnesAreReplaced() {
-        val folder = File(temp.root, "sfx_v2")
+        val folder = File(temp.root, "sfx_v3")
         val files = SoundEngine.prepare(folder)
         assertEquals(Sfx.entries.size, files.size)
         assertEquals("no leftovers", Sfx.entries.size, folder.listFiles()!!.size)
@@ -112,7 +134,7 @@ class AudioTest {
             engine.pause()
             engine.release()
         }
-        assertFalse(File(app.cacheDir, "sfx_v2").exists())
+        assertFalse(File(app.cacheDir, "sfx_v3").exists())
         assertEquals(listOf(0f, .25f, .58f, 1f), AudioVolume.entries.map { it.gain })
     }
 
@@ -125,14 +147,14 @@ class AudioTest {
         engine.start()
         assertNull(ReflectionHelpers.getField<Any?>(engine, "loading"))
         assertNull(pool())
-        assertFalse(File(app.cacheDir, "sfx_v2").exists())
-        val stale = File(app.cacheDir, "sfx_v1").apply { mkdirs() }
-        File(stale, "drop.wav").writeBytes(ByteArray(100))
+        assertFalse(File(app.cacheDir, "sfx_v3").exists())
+        val stale = listOf("sfx_v1", "sfx_v2").map { File(app.cacheDir, it).apply { mkdirs() } }
+        for (folder in stale) File(folder, "drop.wav").writeBytes(ByteArray(100))
         settings.value = AppSettings(audio = AudioVolume.LOW)
         engine.preview(Sfx.CLEAR_3)
         pumpUntil("sound pool") { pool() != null }
-        val path = File(app.cacheDir, "sfx_v2/clear_3.wav").path
-        assertFalse("the v1 cache is cleaned up", stale.exists())
+        val path = File(app.cacheDir, "sfx_v3/clear_3.wav").path
+        for (folder in stale) assertFalse("the ${folder.name} cache is cleaned up", folder.exists())
         val sounds = shadowOf(pool()!!)
         sounds.notifyPathLoaded(path, true)
         assertTrue(sounds.wasPathPlayed(path))

@@ -112,8 +112,10 @@ class CrystalSession(
         if (game.isOver) finish(game)
     }
 
+    override fun stopFx() = fx.cancel()
+
     override fun onHidden() {
-        fx.cancel()
+        stopFx()
         touchedAt = -1
     }
 

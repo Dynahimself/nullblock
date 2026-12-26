@@ -32,6 +32,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -40,13 +41,17 @@ import dev.dyna.nullblock.ui.*
 import dev.dyna.nullblock.ui.theme.LocalPalette
 import dev.dyna.nullblock.ui.theme.Palette
 import dev.dyna.nullblock.ui.theme.Type
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.round
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /** 1, 2, 2.5 or 5 times a power of ten: the largest step that yields at least [ticks] intervals or so. */
 internal fun niceStep(max: Double, ticks: Int): Double {
@@ -93,14 +98,14 @@ private fun rememberChartInk(): ChartInk {
 private enum class Align { START, CENTER, END }
 
 /** [y] is the vertical centre. The label is pushed back inside the canvas when it would clip. */
-private fun DrawScope.label(ink: ChartInk, laid: TextLayoutResult, x: Float, y: Float, align: Align = Align.CENTER) {
+private fun DrawScope.label(ink: ChartInk, laid: TextLayoutResult, x: Float, y: Float, align: Align = Align.CENTER, mask: Boolean = true) {
     val left = when (align) {
         Align.START -> x
         Align.CENTER -> x - laid.size.width / 2f
         Align.END -> x - laid.size.width
     }.coerceIn(0f, (size.width - laid.size.width).coerceAtLeast(0f))
     // Callouts mask the gridline they sit on. Axis text never overlaps one.
-    if (laid.layoutInput.style == ink.strong) drawRect(ink.palette.card, Offset(left - 3.dp.toPx(), y - laid.size.height / 2f),
+    if (mask && laid.layoutInput.style == ink.strong) drawRect(ink.palette.card, Offset(left - 3.dp.toPx(), y - laid.size.height / 2f),
         Size(laid.size.width + 6.dp.toPx(), laid.size.height.toFloat()))
     drawText(laid, topLeft = Offset(left, y - laid.size.height / 2f))
 }
@@ -400,7 +405,8 @@ internal fun BinLine(values: List<Double>, bins: List<String>, unit: String, dig
 
 /** Average score by starting hour, over a strip whose strength is how much was played then. */
 @Composable
-internal fun HourMatrix(hours: List<HourOfDayStats>, picked: Int, onPick: (Int) -> Unit, modifier: Modifier = Modifier) {
+internal fun HourMatrix(hours: List<HourOfDayStats>, picked: Int, onPick: (Int) -> Unit, modifier: Modifier = Modifier,
+    volume: String = "Moves") {
     val ink = rememberChartInk()
     val p = ink.palette
     val selected by rememberUpdatedState(picked)
@@ -423,7 +429,7 @@ internal fun HourMatrix(hours: List<HourOfDayStats>, picked: Int, onPick: (Int) 
             if (moves == 0L) p.surface else lerp(lerp(p.surface, p.data, .18f), p.data, moves.toFloat() / busiest)
         }
         val outline = Stroke(1.5.dp.toPx())
-        val moves = ink.text("Moves")
+        val moves = ink.text(volume)
         val labels = Array(4) { ink.text("%02dh".format(it * 6)) }
         val last = ink.text("23h")
         onDrawBehind {
@@ -487,6 +493,126 @@ internal fun MoveSeries(values: List<Double>, unit: String, color: Color, bars: 
             if (first != null && last != null) {
                 label(ink, first, plot.area.left, size.height - 6.dp.toPx(), Align.START)
                 label(ink, last, plot.area.right, size.height - 6.dp.toPx(), Align.END)
+            }
+        }
+    }
+}
+
+/** A value per word length with its count under it. Tap a column to read it. */
+@Composable
+internal fun LengthBars(stats: List<WordLengthStat>, picked: Int, onPick: (Int) -> Unit, modifier: Modifier = Modifier) {
+    val ink = rememberChartInk()
+    val p = ink.palette
+    val selected by rememberUpdatedState(picked)
+    Chart(modifier.fillMaxWidth().semantics {
+        contentDescription = stats.joinToString(prefix = "Letters a second by word length: ") { "${it.length} letters ${decimal(it.avgCharsPerSec)}" }
+    }.pointerInput(stats) {
+        detectTapGestures { at ->
+            val left = 34.dp.toPx()
+            onPick(((at.x - left) / (size.width - 2.dp.toPx() - left) * stats.size).toInt().coerceIn(0, stats.lastIndex))
+        }
+    }) {
+        val plot = plot(ink, stats.maxOf { it.avgCharsPerSec }, ticks = 2, bottom = 32.dp, head = 18.dp)
+        val band = plot.area.width / stats.size
+        val bar = minOf(30.dp.toPx(), band - 6.dp.toPx())
+        fun x(i: Int) = plot.area.left + band * (i + .5f)
+        val bars = Array(stats.size) { column(x(it) - bar / 2, bar, plot.y(stats[it].avgCharsPerSec), plot.area.bottom) }
+        val lengths = Array(stats.size) { ink.text("${stats[it].length}", ink.axis.copy(color = p.text)) }
+        val counts = Array(stats.size) { ink.text(compact(stats[it].found.toDouble())) }
+        val values = Array(stats.size) { ink.text(if (stats[it].avgCharsPerSec > 0) decimal(stats[it].avgCharsPerSec) else "–", ink.strong) }
+        onDrawBehind {
+            grid(ink, plot)
+            for (i in stats.indices) {
+                val on = i == selected
+                if (on) drawRoundRect(p.text, Offset(x(i) - band / 2 + 1.dp.toPx(), 0f), Size(band - 2.dp.toPx(), size.height),
+                    CornerRadius(6.dp.toPx()), alpha = .08f)
+                bars[i]?.let { drawPath(it, if (on) p.accent else p.data) }
+                label(ink, values[i], x(i), plot.y(stats[i].avgCharsPerSec) - 9.dp.toPx(), mask = !on)
+                label(ink, lengths[i], x(i), size.height - 21.dp.toPx())
+                label(ink, counts[i], x(i), size.height - 7.dp.toPx())
+            }
+        }
+    }
+}
+
+/**
+ * Eight rays from the middle, each as long as the player reads fast that way. A dent in the star is
+ * a blind spot. Rows of a table can be read one by one, but only the shape shows at a glance
+ * which side of the board goes unseen. [stats] run clockwise from north.
+ */
+@Composable
+internal fun CompassRose(stats: List<WordDirectionStat>, fastest: Int, slowest: Int, picked: Int, onPick: (Int) -> Unit,
+    modifier: Modifier = Modifier) {
+    val ink = rememberChartInk()
+    val p = ink.palette
+    val selected by rememberUpdatedState(picked)
+    Chart(modifier.fillMaxWidth().semantics {
+        contentDescription = stats.joinToString(prefix = "Reading speed by direction: ") { "${it.direction.name} ${decimal(it.avgCharsPerSec)}" }
+    }.pointerInput(stats) {
+        detectTapGestures { at ->
+            val angle = atan2(at.x - size.width / 2f, size.height / 2f - at.y) / (PI.toFloat() / 4)
+            onPick(((angle + 8.5f).toInt()) % 8)
+        }
+    }) {
+        val center = Offset(size.width / 2, size.height / 2)
+        val rim = size.height / 2 - 30.dp.toPx()
+        val hub = 7.dp.toPx()
+        val step = niceStep(stats.maxOf { it.avgCharsPerSec }, 3)
+        val top = (ceil(stats.maxOf { it.avgCharsPerSec } / step) * step).coerceAtLeast(step)
+        val rings = (top / step).roundToInt()
+        fun reach(value: Double) = hub + (rim - hub) * (value / top).toFloat()
+        // Each petal is a sector with a rounded head. Neighbours stay a sliver apart.
+        val half = 19.5
+        val petals = Array(8) { i ->
+            val r = reach(stats[i].avgCharsPerSec)
+            if (stats[i].avgCharsPerSec <= 0) return@Array null
+            Path().apply {
+                val mid = i * 45.0 - 90
+                moveTo(center.x, center.y)
+                arcTo(Rect(center, r), (mid - half).toFloat(), (2 * half).toFloat(), false)
+                close()
+            }
+        }
+        val names = Array(8) { ink.text(stats[it].direction.name, ink.strong.copy(fontWeight = FontWeight.Bold)) }
+        val times = Array(8) { ink.text(if (stats[it].avgFindMs > 0) seconds(stats[it].avgFindMs) else "–") }
+        val scale = Array(rings) { ink.text(decimal(step * (it + 1), if (step * 10 % 10 == 0.0) 0 else 1)) }
+        val hair = Stroke(1.dp.toPx())
+        val edge = Stroke(1.5.dp.toPx(), join = StrokeJoin.Round)
+        onDrawBehind {
+            for (i in 1..rings) drawCircle(p.hairline, reach(step * i), center, style = hair)
+            for (i in 0..7) {
+                val a = i * PI.toFloat() / 4
+                val way = Offset(sin(a), -cos(a))
+                drawLine(p.hairline, center, center + way * (rim + 4.dp.toPx()), 1.dp.toPx())
+            }
+            for (i in 0..7) {
+                val petal = petals[i] ?: continue
+                val tint = if (i == fastest) p.success else if (i == slowest) p.danger else p.data
+                val on = i == selected
+                drawPath(petal, tint, if (on) .85f else .42f)
+                drawPath(petal, if (on) p.text else tint, style = edge)
+            }
+            drawCircle(p.card, hub * .8f, center)
+            drawCircle(p.subtext, hub * .8f, center, style = hair)
+            // The scale climbs between two rays. Near the hub they are too close together for a figure.
+            for (i in (if (rings > 2) 1 else 0) until rings) {
+                val r = reach(step * (i + 1))
+                val a = PI.toFloat() / 8
+                val at = center + Offset(sin(a), -cos(a)) * r
+                drawRoundRect(p.card, Offset(at.x - scale[i].size.width / 2f - 2.dp.toPx(), at.y - scale[i].size.height / 2f),
+                    Size(scale[i].size.width + 4.dp.toPx(), scale[i].size.height.toFloat()), CornerRadius(3.dp.toPx()), alpha = .85f)
+                label(ink, scale[i], at.x, at.y)
+            }
+            for (i in 0..7) {
+                val a = i * PI.toFloat() / 4
+                val out = rim + 16.dp.toPx()
+                val x = center.x + sin(a) * (out + 14.dp.toPx())
+                val y = center.y - cos(a) * out
+                if (i == selected) drawRoundRect(p.accent, Offset(x - 21.dp.toPx(), y - 14.dp.toPx()), Size(42.dp.toPx(), 28.dp.toPx()),
+                    CornerRadius(7.dp.toPx()), alpha = .22f)
+                drawText(names[i], topLeft = Offset(x - names[i].size.width / 2f, y - names[i].size.height + 1.dp.toPx()),
+                    color = if (i == fastest) p.success else if (i == slowest) p.danger else p.text)
+                drawText(times[i], topLeft = Offset(x - times[i].size.width / 2f, y))
             }
         }
     }

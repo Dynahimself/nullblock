@@ -19,7 +19,7 @@ import dev.dyna.nullblock.ui.components.Segmented
 
 /** Names are persisted. */
 enum class ActiveGame {
-    BLOCK, CRYSTAL;
+    BLOCK, CRYSTAL, WORDS;
     val title get() = name.lowercase().replaceFirstChar { it.uppercase() }
 }
 
@@ -38,13 +38,18 @@ class GameMemory(context: Context) {
         }
 }
 
-/** One tap between the two games, wherever a page belongs to one of them. */
+private val ActiveGame.glyph get() = when (this) {
+    ActiveGame.BLOCK -> Glyph.BLOCK
+    ActiveGame.CRYSTAL -> Glyph.CRYSTAL
+    ActiveGame.WORDS -> Glyph.WORDS
+}
+
+/** One tap between the three games, wherever a page belongs to one of them. */
 @Composable
 fun GameSwitcher(game: ActiveGame, onGame: (ActiveGame) -> Unit, modifier: Modifier = Modifier, height: Dp = 36.dp) =
-    Segmented(ActiveGame.entries, game, onGame, modifier, height = height,
-        icon = { if (it == ActiveGame.BLOCK) Glyph.BLOCK else Glyph.CRYSTAL }) { it.name }
+    Segmented(ActiveGame.entries, game, onGame, modifier, height = height, fitted = true, icon = { it.glyph }) { it.name }
 
-/** The first row of both boards: which game, its seed, and a fresh start. */
+/** The first row of every board: which game, its seed, and a fresh start. */
 @Composable
 internal fun GameHeader(game: ActiveGame, onGame: (ActiveGame) -> Unit, onSeed: () -> Unit, onNewRun: () -> Unit) {
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {

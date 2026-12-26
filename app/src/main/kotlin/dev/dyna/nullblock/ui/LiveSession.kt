@@ -17,7 +17,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * What both games share: one foreground clock, one queue of run changes and one countdown.
+ * What all three games share: one foreground clock, one queue of run changes and one countdown.
  * Main thread only. Nothing here runs unless the board is on screen, and only an unfinished
  * BLITZ run ever wakes the process by itself.
  */
@@ -60,7 +60,7 @@ abstract class LiveSession(protected val scope: CoroutineScope, protected val fe
         refreshActive()
     }
 
-    /** False while the other game, another tab or a full sheet covers the board. */
+    /** False while another game, another tab or a full sheet covers the board. */
     fun setVisible(value: Boolean) {
         visible = value
         refreshActive()
@@ -82,8 +82,11 @@ abstract class LiveSession(protected val scope: CoroutineScope, protected val fe
         }
     }
 
-    /** The board just left the screen. Whatever it was still playing ends here, unseen and unheard. */
-    protected abstract fun onHidden()
+    /** Ends whatever the board is still playing, unseen and unheard. */
+    abstract fun stopFx()
+
+    /** The board just left the screen. */
+    protected open fun onHidden() = stopFx()
 
     protected fun restartClock() {
         activeSince = clock()

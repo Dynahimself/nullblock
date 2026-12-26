@@ -565,6 +565,10 @@ class WordEngineTest {
         rejects("used") { it.copy(rng = it.rng.copy(used = listOf(1))) }
         rejects("other mode") { it.copy(info = it.info.copy(mode = WordMode.CLASSIC)) }
         rejects("other board") { it.copy(info = it.info.copy(mode = WordMode.BLITZ)) }
+        rejects("a word without a category of its own") {
+            val words = it.puzzle.words.mapIndexed { i, w -> if (i == 4) PlacedWord(w.text, WordCategory.MIXED, w.clue, w.path) else w }
+            it.copy(puzzle = WordPuzzle(it.puzzle.grid, words, it.puzzle.bonusCells))
+        }
         val json = WordSnapshotCodec.encode(state)
         val letters = state.puzzle.grid.letters
         for ((from, to) in listOf("\"v\":1" to "\"v\":2", letters to letters.reversed(), letters to letters.drop(1), letters to letters.lowercase(),

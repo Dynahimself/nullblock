@@ -87,7 +87,7 @@ internal class Figure(val value: String, val unit: String, val width: Float)
 
 @Composable
 internal fun RunRow(score: Long, top: Boolean, startedAtMs: Long, onOpen: () -> Unit, badge: @Composable () -> Unit,
-    figures: List<Figure>, ending: @Composable () -> Unit) {
+    figures: List<Figure>, tail: (@Composable () -> Unit)? = null, ending: @Composable () -> Unit) {
     val p = LocalPalette.current
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.card)
@@ -110,6 +110,7 @@ internal fun RunRow(score: Long, top: Boolean, startedAtMs: Long, onOpen: () -> 
                         Text(figure.unit, style = Type.label, color = p.subtext, maxLines = 1, modifier = Modifier.alignByBaseline())
                     }
                 }
+                if (tail != null) tail()
             }
         }
         // Endings differ in size. One slot for all of them keeps the figures in line.

@@ -38,6 +38,9 @@ import dev.dyna.nullblock.ui.theme.LocalPalette
 import dev.dyna.nullblock.ui.theme.Palette
 import dev.dyna.nullblock.ui.theme.Type
 import dev.dyna.nullblock.ui.theme.palette
+import dev.dyna.nullblock.ui.words.WordArt
+import dev.dyna.nullblock.words.WordDirection
+import dev.dyna.nullblock.words.WordMode
 
 /** Every setting is a visible set of choices that applies, and where possible demonstrates itself, on tap. */
 @Composable
@@ -53,7 +56,7 @@ fun SettingsScreen(repository: SettingsRepository, feedback: GameFeedback, game:
             Text("Settings", style = Type.title, color = p.text, modifier = Modifier.padding(bottom = 2.dp).semantics { heading() })
             Group("Appearance") {
                 PreviewPicker("Theme", AppTheme.entries, s.theme, { next -> repository.update { it.copy(theme = next) } }, { it.palette },
-                    { s.blockStyle }, gem = true) {
+                    { s.blockStyle }, sampler = true) {
                     when (it) {
                         AppTheme.CATPPUCCIN_MOCHA -> "Mocha"
                         AppTheme.AMOLED_BLACK -> "AMOLED"
@@ -62,7 +65,7 @@ fun SettingsScreen(repository: SettingsRepository, feedback: GameFeedback, game:
                     }
                 }
                 PreviewPicker("Block style", BlockStyle.entries, s.blockStyle, { next -> repository.update { it.copy(blockStyle = next) } },
-                    { p }, { it }, gem = false) {
+                    { p }, { it }, sampler = false) {
                     when (it) {
                         BlockStyle.BEVEL_TACTILE -> "Bevel"
                         BlockStyle.MINIMAL_FLAT -> "Flat"
@@ -78,6 +81,14 @@ fun SettingsScreen(repository: SettingsRepository, feedback: GameFeedback, game:
                     // A denser setting answers with a deeper chain.
                     if (next != CrystalFxDensity.OFF) {
                         feedback.play(Sfx.cascade(next.ordinal * 2))
+                        feedback.play(Haptic.CLEAR)
+                    }
+                }) { it.title }
+                Choice("Word FX", WordFxDensity.entries, s.wordFx, { next ->
+                    repository.update { it.copy(wordFx = next) }
+                    // And a denser one here with a higher string.
+                    if (next != WordFxDensity.OFF) {
+                        feedback.play(Sfx.wordFind(next.ordinal * 2))
                         feedback.play(Haptic.CLEAR)
                     }
                 }) { it.title }
@@ -98,10 +109,8 @@ fun SettingsScreen(repository: SettingsRepository, feedback: GameFeedback, game:
                 Choice("Live stats", LiveHudMode.entries, s.liveHud, { next -> repository.update { it.copy(liveHud = next) } }) { it.title }
             }
             Group("Data and transparency") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Export runs", style = Type.body, color = p.subtext, modifier = Modifier.width(92.dp))
-                    GameSwitcher(exported, { exported = it }, Modifier.weight(1f), 40.dp)
-                }
+                Text("Export runs", style = Type.body, color = p.subtext)
+                GameSwitcher(exported, { exported = it }, Modifier.fillMaxWidth(), 40.dp)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     KeyButton("EXPORT JSON", { onExport(exported, ExportFormat.JSON) }, Modifier.weight(1f), icon = Glyph.EXPORT)
                     KeyButton("EXPORT CSV", { onExport(exported, ExportFormat.CSV) }, Modifier.weight(1f), icon = Glyph.EXPORT)
@@ -125,8 +134,10 @@ private val Enum<*>.title get() = name.lowercase().replaceFirstChar { it.upperca
 internal fun ResetFlow(onDismiss: () -> Unit, onConfirm: () -> Unit) {
     var sure by remember { mutableStateOf(false) }
     if (!sure) {
-        DecisionDialog("Reset all stats?", "This deletes every run, every recorded move and every saved board in both Block and " +
-            "Crystal, in all ${GameMode.entries.size + CrystalMode.entries.size} modes. Settings stay as they are. Export first if you want a copy.", "CONTINUE", { sure = true }, onDismiss, KeyTone.PRIMARY)
+        val modes = GameMode.entries.size + CrystalMode.entries.size + WordMode.entries.size
+        DecisionDialog("Reset all stats?", "This deletes every run, every recorded move, swap and find, and every saved board across " +
+            "Block, Crystal and Words, in all $modes modes. Settings stay as they are. Export first if you want a copy.",
+            "CONTINUE", { sure = true }, onDismiss, KeyTone.PRIMARY)
     } else {
         DecisionDialog("Delete everything now?", "There is no undo.", "DELETE ALL", onConfirm, onDismiss)
     }
@@ -150,10 +161,10 @@ private fun <T> Choice(name: String, options: List<T>, selected: T, onSelect: (T
     }
 }
 
-/** Options drawn with the real art of both games: a palette is easier to see than to name. */
+/** Options drawn with the real art: a palette is easier to see than to name. A [sampler] shows one piece of every game. */
 @Composable
 private fun <T> PreviewPicker(name: String, options: List<T>, selected: T, onSelect: (T) -> Unit, palette: (T) -> Palette,
-    style: (T) -> BlockStyle, gem: Boolean, label: (T) -> String) {
+    style: (T) -> BlockStyle, sampler: Boolean, label: (T) -> String) {
     val p = LocalPalette.current
     Column {
         Text(name, style = Type.body, color = p.subtext, modifier = Modifier.padding(bottom = 6.dp))
@@ -167,7 +178,7 @@ private fun <T> PreviewPicker(name: String, options: List<T>, selected: T, onSel
                         .selectable(on, role = Role.RadioButton) { onSelect(option) }.padding(top = 9.dp, bottom = 7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    TileStrip(skin, style(option), gem, if (gem) 18.dp else 20.dp)
+                    if (sampler) Sampler(skin, style(option)) else TileStrip(skin, style(option))
                     Text(label(option), style = Type.strong, color = if (on) skin.text else skin.subtext, maxLines = 1)
                 }
             }
@@ -176,17 +187,36 @@ private fun <T> PreviewPicker(name: String, options: List<T>, selected: T, onSel
 }
 
 @Composable
-private fun TileStrip(palette: Palette, style: BlockStyle, gem: Boolean, side: Dp) {
+private fun TileStrip(palette: Palette, style: BlockStyle, side: Dp = 20.dp) {
     val px = with(LocalDensity.current) { side.toPx() }
     val art = remember(palette, style, px) { BlockArt(palette, style, px) }
-    // Gems leave air around them that tiles do not, so theirs is drawn a little larger.
-    val crystal = remember(palette, px, gem) { if (gem) CrystalArt(palette, px * 1.25f) else null }
-    Canvas(Modifier.size(side * if (gem) 3.35f else 3f, side)) {
+    Canvas(Modifier.size(side * 3, side)) {
         with(art) {
             drawTile(0f, 0f, 7)
             drawTile(px, 0f, 0)
-            if (crystal == null) drawTile(2 * px, 0f, 2)
+            drawTile(2 * px, 0f, 2)
         }
-        if (crystal != null) with(crystal) { drawGem(px * 2.1f, -px * .125f, CrystalColor.RUBY.ordinal) }
+    }
+}
+
+/** A tile, a gem and a found letter, with room between them. */
+@Composable
+private fun Sampler(palette: Palette, style: BlockStyle, side: Dp = 14.dp) {
+    val density = LocalDensity.current
+    val px = with(density) { side.toPx() }
+    val tile = remember(palette, style, px) { BlockArt(palette, style, px) }
+    // Gems leave air around them that tiles do not, so theirs is drawn a little larger.
+    val gem = remember(palette, px) { CrystalArt(palette, px * 1.3f) }
+    val letter = remember(palette, px, density) { WordArt(palette, px * 1.2f, density.density) }
+    Canvas(Modifier.size(side * 4.1f, side * 1.1f)) {
+        val top = (size.height - px) / 2
+        with(tile) { drawTile(0f, top, 7) }
+        with(gem) { drawGem(size.width / 2 - px * .65f, size.height / 2 - px * .65f, CrystalColor.RUBY.ordinal) }
+        val x = size.width - px * .55f
+        with(letter) {
+            pill(x, size.height / 2, WordDirection.E, 0f, px * .55f, palette.blocks[4], .28f)
+            pill(x, size.height / 2, WordDirection.E, 0f, px * .55f, palette.blocks[4], .9f, edge)
+        }
+        with(letter.letters) { letter('W', x, size.height / 2, palette.text) }
     }
 }

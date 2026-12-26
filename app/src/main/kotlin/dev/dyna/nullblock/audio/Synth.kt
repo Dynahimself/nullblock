@@ -18,7 +18,10 @@ enum class Sfx {
     CRYSTAL_SWAP, CRYSTAL_INVALID,
     CRYSTAL_CASCADE_1, CRYSTAL_CASCADE_2, CRYSTAL_CASCADE_3, CRYSTAL_CASCADE_4,
     CRYSTAL_CASCADE_5, CRYSTAL_CASCADE_6, CRYSTAL_CASCADE_7, CRYSTAL_CASCADE_8,
-    CRYSTAL_BEAM, CRYSTAL_NOVA, CRYSTAL_PRISM, CRYSTAL_MEGA, CRYSTAL_SHUFFLE;
+    CRYSTAL_BEAM, CRYSTAL_NOVA, CRYSTAL_PRISM, CRYSTAL_MEGA, CRYSTAL_SHUFFLE,
+    WORD_TICK,
+    WORD_FIND_1, WORD_FIND_2, WORD_FIND_3, WORD_FIND_4, WORD_FIND_5, WORD_FIND_6, WORD_FIND_7, WORD_FIND_8,
+    WORD_INVALID, WORD_BONUS, WORD_HINT, WORD_WAVE, WORD_ALL_FOUND;
 
     companion object {
         /** Step 1 is the first clear of a streak. The scale holds at its top note. */
@@ -26,6 +29,9 @@ enum class Sfx {
 
         /** Depth 1 is the player's own match. The chain holds at its top note. */
         fun cascade(depth: Int): Sfx = entries[CRYSTAL_CASCADE_1.ordinal + (depth - 1).coerceIn(0, 7)]
+
+        /** Streak 1 is the first word found without a miss. The harp holds at its top string. */
+        fun wordFind(streak: Int): Sfx = entries[WORD_FIND_1.ordinal + (streak - 1).coerceIn(0, 7)]
     }
 }
 
@@ -41,6 +47,8 @@ internal object Synth {
     private val scale = doubleArrayOf(523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.51)
     /** D lydian without its fourth and seventh neighbours. Brighter than the block scale and never in its key. */
     private val glassScale = doubleArrayOf(587.33, 659.25, 739.99, 880.0, 987.77, 1108.73, 1318.51, 1479.98)
+    /** F major pentatonic from F4, a warm register below the other two games. */
+    private val harpScale = doubleArrayOf(349.23, 392.0, 440.0, 523.25, 587.33, 698.46, 783.99, 880.0)
 
     fun render(sfx: Sfx): ShortArray = when (sfx) {
         Sfx.PICKUP -> clip(34, .42) { t, n ->
@@ -144,6 +152,42 @@ internal object Synth {
             for (i in 0..12) sum += glass(1320.0 * 1.122.pow(i * 7 % 13), t - i * .029) * decay(t - i * .029, .045)
             sum
         }
+        // A quill's nib touching paper, once for every letter the swipe takes in.
+        Sfx.WORD_TICK -> clip(26, .17) { t, n ->
+            sin(TAU * 1318.51 * t) * decay(t, .0055) + .4 * sin(TAU * 1975.53 * t) * decay(t, .003) + .18 * n * decay(t, .0022)
+        }
+        // A short strum: the streak's own string, then its fifth and its octave.
+        in Sfx.WORD_FIND_1..Sfx.WORD_FIND_8 -> {
+            val f = harpScale[sfx.ordinal - Sfx.WORD_FIND_1.ordinal]
+            clip(620, .62) { t, _ -> harp(f, t) + .42 * harp(f * 1.5, t - .046) + .3 * harp(f * 2, t - .092) }
+        }
+        // Two strings stopped by a palm. A nudge and not a buzzer.
+        Sfx.WORD_INVALID -> clip(190, .4) { t, n ->
+            mute(233.08, t, n) + .85 * mute(174.61, t - .062, n)
+        }
+        Sfx.WORD_BONUS -> clip(560, .46) { t, _ ->
+            tine(1046.5, t) + .85 * tine(1396.91, t - .055) + .75 * tine(1760.0, t - .11)
+        }
+        // Drawn upwards with a soft bow, so a hint never sounds like a find.
+        Sfx.WORD_HINT -> clip(640, .42) { t, _ ->
+            var sum = 0.0
+            for (i in 0..3) {
+                val at = t - i * .075
+                if (at > 0) sum += min(1.0, at / .035) * sin(TAU * harpScale[i * 2] * at) * decay(at, .15) * (1 - i * .1)
+            }
+            sum + .3 * tine(1396.91, t - .3)
+        }
+        Sfx.WORD_WAVE -> clip(980, .56) { t, _ ->
+            var sum = 0.0
+            for (i in 0..7) sum += harp(harpScale[i], t - i * .048) * (.6 + i * .05)
+            sum + .4 * tine(1396.91, t - .4)
+        }
+        Sfx.WORD_ALL_FOUND -> clip(1460, .7) { t, _ ->
+            var sum = .8 * harp(174.61, t) + .5 * harp(261.63, t - .03)
+            for (i in 0..7) sum += harp(harpScale[i], t - .06 - i * .055) * (.45 + i * .04)
+            for ((i, f) in doubleArrayOf(698.46, 880.0, 1046.5).withIndex()) sum += .4 * tine(f, t - .56 - i * .03)
+            sum
+        }
         else -> error("Unhandled $sfx")
     }
 
@@ -188,6 +232,23 @@ internal object Synth {
     private fun glass(f: Double, t: Double): Double = if (t < 0) 0.0 else {
         min(1.0, t / .0025) * (sin(TAU * f * t) * decay(t, .19) + .42 * sin(TAU * f * 1.0045 * t) * decay(t, .26) +
             .3 * sin(TAU * f * 2.756 * t) * decay(t, .085) + .14 * sin(TAU * f * 5.404 * t) * decay(t, .03))
+    }
+
+    /** A plucked harp string: whole-number harmonics, each dying faster than the one below. */
+    private fun harp(f: Double, t: Double): Double = if (t < 0) 0.0 else {
+        min(1.0, t / .002) * (sin(TAU * f * t) * decay(t, .23) + .44 * sin(TAU * f * 2 * t) * decay(t, .12) +
+            .24 * sin(TAU * f * 3 * t) * decay(t, .07) + .11 * sin(TAU * f * 4 * t) * decay(t, .042))
+    }
+
+    /** A kalimba tine: a pure note with one far, brief overtone from the thumb leaving the metal. */
+    private fun tine(f: Double, t: Double): Double = if (t < 0) 0.0 else {
+        min(1.0, t / .0018) * (sin(TAU * f * t) * decay(t, .16) + .2 * sin(TAU * f * 5.43 * t) * decay(t, .016) +
+            .1 * sin(TAU * f * .5 * t) * decay(t, .05))
+    }
+
+    private fun mute(f: Double, t: Double, n: Double): Double = if (t < 0) 0.0 else {
+        min(1.0, t / .002) * (sin(TAU * f * t) + .4 * sin(TAU * f * 2 * t) + .16 * sin(TAU * f * 3 * t)) * decay(t, .028) +
+            .08 * n * decay(t, .003)
     }
 
     private fun thud(t: Double, n: Double): Double = if (t < 0) 0.0 else {

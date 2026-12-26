@@ -24,7 +24,7 @@ import kotlin.math.sin
 
 /** Drawn on a 24-unit grid with one stroke weight, so the set reads as one hand. */
 enum class Glyph { PLAY, TELEMETRY, SETTINGS, SEED, RESTART, ROTATE, REROLL, PURGE, BACK, CLOSE, COPY, EXPORT, CHEVRON,
-    BLOCK, CRYSTAL, SHATTER, TRANSMUTE }
+    BLOCK, CRYSTAL, WORDS, SHATTER, TRANSMUTE, PING, LETTER, SWEEP }
 
 @Composable
 fun GlyphIcon(glyph: Glyph, tint: Color, modifier: Modifier = Modifier, side: Dp = 22.dp) {
@@ -104,7 +104,7 @@ private fun CacheDrawScope.glyph(glyph: Glyph, tint: Color): DrawResult {
             drawLine(tint, Offset(12 * u, 18.5f * u), Offset(12 * u, 21.5f * u), 2 * u, StrokeCap.Round)
             drawLine(tint, Offset(7f * u, 12 * u), Offset(17f * u, 12 * u), 2 * u, StrokeCap.Round)
         }
-        // The two games: a stepped tile, and a cut stone.
+        // The three games: a stepped tile, a cut stone, and a reading glass.
         Glyph.BLOCK -> onDrawBehind {
             box(3.5f, 3.5f, 7.8f, 7.8f, 1.8f)
             box(3.5f, 12.7f, 7.8f, 7.8f, 1.8f)
@@ -112,6 +112,36 @@ private fun CacheDrawScope.glyph(glyph: Glyph, tint: Color): DrawResult {
         }
         Glyph.CRYSTAL -> paths(path(7f, 4f, 17f, 4f, 21.5f, 9.5f, 12f, 20.5f, 2.5f, 9.5f, 7f, 4f),
             path(2.5f, 9.5f, 21.5f, 9.5f), path(8.6f, 9.5f, 12f, 20f, 15.4f, 9.5f))
+        Glyph.WORDS -> onDrawBehind {
+            drawCircle(tint, 6.7f * u, Offset(10.2f * u, 10.2f * u), style = line)
+            drawLine(tint, Offset(15.4f * u, 15.4f * u), Offset(20.6f * u, 20.6f * u), 2.6f * u, StrokeCap.Round)
+        }
+        // The three Cipher hints: a marked cell, a lettered one, and a sun.
+        Glyph.PING -> {
+            val corners = listOf(path(3.5f, 8.5f, 3.5f, 3.5f, 8.5f, 3.5f), path(15.5f, 3.5f, 20.5f, 3.5f, 20.5f, 8.5f),
+                path(20.5f, 15.5f, 20.5f, 20.5f, 15.5f, 20.5f), path(8.5f, 20.5f, 3.5f, 20.5f, 3.5f, 15.5f))
+            onDrawBehind {
+                for (corner in corners) drawPath(corner, tint, style = line)
+                drawCircle(tint, 3f * u, Offset(12 * u, 12 * u))
+            }
+        }
+        Glyph.LETTER -> {
+            val legs = path(6.6f, 17.6f, 12f, 6f, 17.4f, 17.6f)
+            onDrawBehind {
+                drawPath(legs, tint, style = line)
+                drawLine(tint, Offset(8.7f * u, 13.8f * u), Offset(15.3f * u, 13.8f * u), 2f * u, StrokeCap.Round)
+                drawLine(tint, Offset(4f * u, 21.4f * u), Offset(20f * u, 21.4f * u), 2f * u, StrokeCap.Round)
+            }
+        }
+        Glyph.SWEEP -> onDrawBehind {
+            drawCircle(tint, 4.2f * u, Offset(12 * u, 12 * u))
+            for (i in 0..7) {
+                val x = cos(i * PI / 4).toFloat()
+                val y = sin(i * PI / 4).toFloat()
+                drawLine(tint, Offset((12 + 7.2f * x) * u, (12 + 7.2f * y) * u), Offset((12 + 9.6f * x) * u, (12 + 9.6f * y) * u),
+                    2f * u, StrokeCap.Round)
+            }
+        }
         Glyph.SHATTER -> paths(path(12f, 9f, 15f, 12f, 12f, 15f, 9f, 12f, 12f, 9f), path(12f, 2.5f, 12f, 5f),
             path(12f, 19f, 12f, 21.5f), path(2.5f, 12f, 5f, 12f), path(19f, 12f, 21.5f, 12f), path(5.3f, 5.3f, 7f, 7f),
             path(17f, 17f, 18.7f, 18.7f), path(18.7f, 5.3f, 17f, 7f), path(7f, 17f, 5.3f, 18.7f))

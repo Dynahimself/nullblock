@@ -199,6 +199,10 @@ internal class Phone(private val activity: MainActivity, statusDp: Int = 28, nav
 
     fun selected(text: String) = nodes().any { n -> n.says().any { it == text } && n.config.getOrNull(SemanticsProperties.Selected) == true }
 
+    fun enabled(text: String) = nodes().any { n ->
+        n.says().any { it == text } && SemanticsActions.OnClick in n.config && SemanticsProperties.Disabled !in n.config
+    }
+
     fun click(text: String) {
         val node = nodes().last { n -> n.says().any { it == text } && SemanticsActions.OnClick in n.config }
         checkNotNull(node.config[SemanticsActions.OnClick].action).invoke()

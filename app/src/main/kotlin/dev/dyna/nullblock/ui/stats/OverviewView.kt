@@ -18,6 +18,7 @@ import java.time.ZoneId
 internal class Scores(val trend: List<ScoreTrendPoint>, val buckets: List<HistogramBucket>, val width: Int)
 internal class Overview(val stats: OverviewStats, val scores: Scores)
 internal class CrystalScores(val stats: CrystalOverview, val scores: Scores)
+internal class WordScores(val stats: WordOverview, val scores: Scores)
 
 @Composable
 internal fun OverviewView(queries: LabQueries) {
@@ -55,6 +56,26 @@ internal fun CrystalOverviewView(queries: CrystalLabQueries) {
             "Specials" to grouped(s.beams + s.novas + s.prisms), "Mega combos" to grouped(s.megaCombos),
             "Missed craft" to percent(s.missedCraftRate), "Shuffles" to grouped(s.shuffles),
             "Avg think" to seconds(s.avgThinkMs), "Swaps/run" to decimal(s.moves.toDouble() / s.totalRuns)))
+        ScorePanels(data.scores, s.medianScore, filter.zone)
+    }
+}
+
+@Composable
+internal fun WordOverviewView(queries: WordLabQueries) {
+    val filter = queries.filter
+    val query = rememberQuery(queries) { queries.overview() }
+    val data = query.value
+    if (query.failed || data != null && data.stats.totalRuns == 0L) return EmptyLab(filter.narrow, query.failed)
+    if (data == null) return
+    val s = data.stats
+    LabScroll(query.stale) {
+        SummaryPanel(s.highScore, s.avgScore, s.medianScore, listOf(
+            "Runs" to grouped(s.totalRuns), "Active time" to duration(s.activePlayMs), "Words" to grouped(s.words),
+            "Waves" to grouped(s.waves),
+            "Words/min" to decimal(s.wordsPerMinute), "Accuracy" to percent(s.accuracy), "False swipes" to grouped(s.falseSwipes),
+            "Best streak" to "${s.bestStreak}",
+            "Avg find" to seconds(s.avgFindMs), "Median find" to seconds(s.medianFindMs), "Hints" to grouped(s.hintsUsed),
+            "Rune hits" to grouped(s.bonusCells)))
         ScorePanels(data.scores, s.medianScore, filter.zone)
     }
 }

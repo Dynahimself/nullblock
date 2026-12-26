@@ -78,7 +78,7 @@ fun CrystalScreen(session: CrystalSession, settings: AppSettings, onGame: (Activ
 
 /** The badge is one height in every mode, so switching modes moves nothing below it. */
 @Composable
-private fun StatusBadge(name: String, value: String, tint: Color, live: Boolean, description: String,
+internal fun StatusBadge(name: String, value: String, tint: Color, live: Boolean, description: String,
     meter: @Composable () -> Unit) {
     val p = LocalPalette.current
     Row(

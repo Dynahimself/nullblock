@@ -465,7 +465,7 @@ class PlayfieldTest : GraphTest() {
             assertEquals(where, 0f, s.fx.durationMs, 0f)
             assertNull(where, s.fx.callout)
             assertEquals(where, 0, s.fx.particles.count)
-            pumpUntil(where) { !s.busy && !graph.crystalSession.busy }
+            pumpUntil(where) { !s.busy && !graph.crystalSession.busy && !graph.wordSession.busy }
             idle(1500)
             assertFalse("$where: heard ${feedback.sounds}", cue in feedback.sounds)
             assertEquals(where, -1f, s.fx.clockMs, 0f)

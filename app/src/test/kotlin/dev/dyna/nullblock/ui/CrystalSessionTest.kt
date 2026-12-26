@@ -47,8 +47,8 @@ class CrystalSessionTest : GraphTest() {
         return graph
     }
 
-    private fun AppGraph.settle() = pumpUntil("both sessions") {
-        session.engine != null && !session.busy && crystalSession.engine != null && !crystalSession.busy
+    private fun AppGraph.settle() = pumpUntil("every session") {
+        session.engine != null && crystalSession.engine != null && wordSession.engine != null && ActiveGame.entries.none { live(it).busy }
     }
 
     private fun pass(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
@@ -386,5 +386,6 @@ class CrystalSessionTest : GraphTest() {
         val day = LocalDate.of(2026, 1, 2)
         assertEquals("nullblock-block-2026-01-02.json", exportName(ActiveGame.BLOCK, dev.dyna.nullblock.ui.stats.ExportFormat.JSON, day))
         assertEquals("nullblock-crystal-2026-01-02.csv", exportName(ActiveGame.CRYSTAL, dev.dyna.nullblock.ui.stats.ExportFormat.CSV, day))
+        assertEquals("nullblock-words-2026-01-02.json", exportName(ActiveGame.WORDS, dev.dyna.nullblock.ui.stats.ExportFormat.JSON, day))
     }
 }

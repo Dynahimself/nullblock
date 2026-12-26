@@ -17,8 +17,19 @@ enum class WordDirection(val dr: Int, val dc: Int) {
         /** Null unless the step is a straight line. */
         internal fun towards(dr: Int, dc: Int): WordDirection? {
             if (dr == 0 && dc == 0 || dr != 0 && dc != 0 && dr != dc && dr != -dc) return null
-            for (d in entries) if (d.dr == Integer.signum(dr) && d.dc == Integer.signum(dc)) return d
-            return null
+            val sr = Integer.signum(dr)
+            val sc = Integer.signum(dc)
+            return when {
+                sr == 0 && sc > 0 -> E
+                sr == 0 && sc < 0 -> W
+                sr > 0 && sc == 0 -> S
+                sr < 0 && sc == 0 -> N
+                sr > 0 && sc > 0 -> SE
+                sr < 0 && sc < 0 -> NW
+                sr > 0 && sc < 0 -> SW
+                sr < 0 && sc > 0 -> NE
+                else -> null
+            }
         }
     }
 }
@@ -57,8 +68,8 @@ value class WordPath private constructor(private val bits: Int) {
 
         /** The horizontal, vertical or 45° line between two different cells, otherwise [NONE]. */
         internal fun between(size: Int, from: Int, to: Int): WordPath {
-            val cells = 0 until size * size
-            if (from !in cells || to !in cells) return NONE
+            val limit = size * size
+            if (from !in 0 until limit || to !in 0 until limit) return NONE
             val dr = to / size - from / size
             val dc = to % size - from % size
             val direction = WordDirection.towards(dr, dc) ?: return NONE

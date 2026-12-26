@@ -184,6 +184,8 @@ class WordEngine private constructor(val info: WordRunInfo, state: WordSnapshot?
         val size = mode.wordCount
         require(puzzle.grid.size == mode.size && puzzle.words.size == size)
         require(puzzle.words.all { it.text.length in WordDictionary.MIN_LENGTH..WordDictionary.MAX_LENGTH })
+        // A run can be MIXED. A word always has a category of its own.
+        require(puzzle.words.all { it.category != WordCategory.MIXED })
         require(state.found.size <= size && state.found.toSet().size == state.found.size)
         require(state.found.all { it in 0 until size })
         require(state.reveals.size == size && state.reveals.all { it in 0..WordAbility.entries.size })
