@@ -347,4 +347,52 @@ class DatabaseTest {
         assertTrue(rows[1].contains("\"run,\"\"0\"\"\""))
         repo.close()
     }
+
+    @Test fun resetAllStatsIsAtomicAndRecordingContinues() = runBlocking {
+        val helper = NullBlockDatabase(context, "reset.db")
+        val repo = TelemetryRepository(helper)
+        fun count(table: String) = helper.readableDatabase.rawQuery("SELECT COUNT(*) FROM $table", null).use {
+            it.moveToFirst()
+            it.getInt(0)
+        }
+        suspend fun fill(seed: Long) {
+            val done = GameEngine(RunInfo(GameMode.PURE, seed))
+            repo.checkpoint(done)
+            repeat(3) {
+                check(play(done))
+                repo.recordMove(done, MoveTiming(100, 50, 0))
+            }
+            done.forfeit()
+            repo.checkpoint(done)
+            val open = GameEngine(RunInfo(GameMode.FLUX, seed))
+            repo.checkpoint(open)
+            check(play(open))
+            repo.recordMove(open, MoveTiming(100, 50, 0)).await()
+        }
+        fill(1)
+        assertEquals(listOf(1, 4, 2), listOf("saved_sessions", "moves", "runs").map(::count))
+
+        // A failure on the last table must bring the first two back.
+        helper.writableDatabase.execSQL("CREATE TRIGGER keep_runs BEFORE DELETE ON runs BEGIN SELECT RAISE(ABORT, 'test rollback'); END")
+        assertNotNull(runCatching { repo.resetAllStats() }.exceptionOrNull())
+        assertEquals(listOf(1, 4, 2), listOf("saved_sessions", "moves", "runs").map(::count))
+        repo.close()
+
+        val reopened = TelemetryRepository(NullBlockDatabase(context, "reset.db").also {
+            it.writableDatabase.execSQL("DROP TRIGGER keep_runs")
+        })
+        reopened.resetAllStats()
+        assertEquals(0L, reopened.overview().totalRuns)
+        assertTrue(reopened.runs().isEmpty())
+        assertNull(reopened.resume(GameMode.FLUX))
+        val next = GameEngine(RunInfo(GameMode.PURE, 9))
+        reopened.checkpoint(next)
+        check(play(next))
+        reopened.recordMove(next, MoveTiming(100, 50, 0))
+        next.forfeit()
+        reopened.checkpoint(next).await()
+        assertEquals(1L, reopened.overview().totalRuns)
+        assertEquals(next.score, reopened.bestScore(GameMode.PURE))
+        reopened.close()
+    }
 }

@@ -1,0 +1,37 @@
+package dev.dyna.nullblock
+
+import android.app.Application
+import android.content.Context
+import android.os.SystemClock
+import dev.dyna.nullblock.audio.DeviceFeedback
+import dev.dyna.nullblock.audio.GameFeedback
+import dev.dyna.nullblock.audio.HapticEngine
+import dev.dyna.nullblock.audio.SoundEngine
+import dev.dyna.nullblock.data.NullBlockDatabase
+import dev.dyna.nullblock.data.SettingsRepository
+import dev.dyna.nullblock.data.TelemetryRepository
+import dev.dyna.nullblock.ui.game.GameSession
+import dev.dyna.nullblock.ui.game.ModeMemory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+
+/** Process-wide singletons. The database has exactly one writer, so it has exactly one owner. */
+class NullBlockApp : Application() {
+    val graph by lazy { AppGraph(this) }
+}
+
+class AppGraph(
+    context: Context,
+    database: String = "nullblock.db",
+    feedback: GameFeedback? = null,
+    clock: () -> Long = SystemClock::elapsedRealtime
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val telemetry = TelemetryRepository(NullBlockDatabase(context, database))
+    val settings = SettingsRepository(context)
+    val sound = SoundEngine(context, settings.settings, scope)
+    val haptics = HapticEngine(context, settings.settings)
+    val feedback: GameFeedback = feedback ?: DeviceFeedback(sound, haptics)
+    val session = GameSession(telemetry, settings.settings, this.feedback, ModeMemory(context), scope, clock)
+}

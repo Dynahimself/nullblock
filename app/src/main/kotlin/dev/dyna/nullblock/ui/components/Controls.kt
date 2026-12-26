@@ -1,0 +1,237 @@
+package dev.dyna.nullblock.ui.components
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import dev.dyna.nullblock.ui.theme.LocalPalette
+import dev.dyna.nullblock.ui.theme.Type
+
+/** The app's only kind of value picker: every choice visible, one tap to change. */
+@Composable
+fun <T> Segmented(
+    options: List<T>, selected: T, onSelect: (T) -> Unit, modifier: Modifier = Modifier, height: Dp = 40.dp,
+    strong: Boolean = false, style: TextStyle = Type.key, fitted: Boolean = false, label: (T) -> String
+) {
+    val p = LocalPalette.current
+    Row(
+        modifier.height(height).background(p.crust, RoundedCornerShape(11.dp))
+            .border(1.dp, p.hairline, RoundedCornerShape(11.dp)).padding(3.dp).selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        for (option in options) {
+            val on = option == selected
+            Box(
+                // Fitted segments share the row by word length, so the longest one keeps its margins.
+                Modifier.weight(if (fitted) label(option).length + 3.2f else 1f).fillMaxHeight().clip(RoundedCornerShape(8.dp))
+                    .background(if (!on) Color.Transparent else if (strong) p.accent else p.raised)
+                    .selectable(on, role = Role.RadioButton) { onSelect(option) },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(label(option), style = style, maxLines = 1, softWrap = false,
+                    color = if (!on) p.subtext else if (strong) p.ink else p.text)
+            }
+        }
+    }
+}
+
+enum class KeyTone { PRIMARY, NEUTRAL, DANGER }
+
+/**
+ * A button built like the game's own tiles: a face over a darker lip that sinks when pressed.
+ */
+@Composable
+fun KeyButton(
+    text: String, onClick: () -> Unit, modifier: Modifier = Modifier, tone: KeyTone = KeyTone.NEUTRAL,
+    enabled: Boolean = true, height: Dp = 48.dp, icon: Glyph? = null, detail: String? = null, tint: Color? = null
+) {
+    val p = LocalPalette.current
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val face = when {
+        !enabled -> p.surface.copy(alpha = .45f)
+        tint != null -> tint
+        tone == KeyTone.PRIMARY -> p.accent
+        tone == KeyTone.DANGER -> p.danger
+        else -> p.surface
+    }
+    val filled = enabled && (tint != null || tone != KeyTone.NEUTRAL)
+    val lipTone = if (enabled) lerp(face, Color.Black, .45f) else Color.Transparent
+    val ink = if (!enabled) p.faint else if (filled) p.ink else p.text
+    val sink = if (pressed && enabled) 3.dp else 0.dp
+    Row(
+        modifier.height(height).widthIn(min = 48.dp)
+            .clickable(source, null, enabled, role = Role.Button, onClick = onClick)
+            .drawBehind {
+                val lip = 4.dp.toPx()
+                val corner = CornerRadius(11.dp.toPx())
+                drawRoundRect(lipTone, Offset(0f, lip), Size(size.width, size.height - lip), corner)
+                drawRoundRect(face, Offset(0f, sink.toPx()), Size(size.width, size.height - lip), corner)
+            }
+            .padding(start = 6.dp, end = 6.dp, top = sink, bottom = 4.dp - sink),
+        horizontalArrangement = Arrangement.spacedBy(if (detail == null) 8.dp else 5.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (icon != null) GlyphIcon(icon, ink, side = if (detail == null) 18.dp else 16.dp)
+        Text(text, style = Type.key, color = ink, maxLines = 1, softWrap = false)
+        if (detail != null) Text(detail, style = Type.key, color = ink.copy(alpha = .78f), maxLines = 1, softWrap = false)
+    }
+}
+
+@Composable
+fun IconKey(glyph: Glyph, label: String, onClick: () -> Unit, modifier: Modifier = Modifier, side: Dp = 40.dp) {
+    val p = LocalPalette.current
+    Box(
+        modifier.size(side).clip(RoundedCornerShape(11.dp)).background(p.surface)
+            .clickable(role = Role.Button, onClick = onClick).semantics { contentDescription = label },
+        contentAlignment = Alignment.Center
+    ) { GlyphIcon(glyph, p.text, side = 20.dp) }
+}
+
+@Composable
+fun Panel(modifier: Modifier = Modifier, padding: Dp = 14.dp, content: @Composable ColumnScope.() -> Unit) {
+    val p = LocalPalette.current
+    Column(
+        modifier.fillMaxWidth().background(p.card, RoundedCornerShape(16.dp))
+            .border(1.dp, p.hairline.copy(alpha = .7f), RoundedCornerShape(16.dp)).padding(padding),
+        content = content
+    )
+}
+
+@Composable
+fun Heading(text: String, modifier: Modifier = Modifier, trailing: String? = null) {
+    val p = LocalPalette.current
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(text, style = Type.heading, color = p.text, modifier = Modifier.weight(1f).semantics { heading() },
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (trailing != null) Text(trailing, style = Type.label, color = p.subtext, maxLines = 1)
+    }
+}
+
+fun Context.copySeed(code: String) {
+    getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("NullBlock seed", code))
+}
+
+@Composable
+fun SeedChip(code: String, onCopied: () -> Unit, modifier: Modifier = Modifier) {
+    val p = LocalPalette.current
+    val context = LocalContext.current
+    Row(
+        modifier.height(40.dp).clip(RoundedCornerShape(11.dp)).background(p.crust)
+            .border(1.dp, p.hairline, RoundedCornerShape(11.dp))
+            .clickable(role = Role.Button, onClickLabel = "Copy seed") {
+                context.copySeed(code)
+                onCopied()
+            }.padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(code, style = Type.mono, color = p.text, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
+        GlyphIcon(Glyph.COPY, p.subtext, side = 16.dp)
+    }
+}
+
+/** Keeps a tap on a card from reaching the scrim behind it. */
+fun Modifier.absorbTouches() = pointerInput(Unit) { detectTapGestures { } }
+
+/** Runs one short entrance and then holds still. */
+@Composable
+fun rememberEntrance(key: Any?, delayMs: Int = 0, durationMs: Int = 200): Animatable<Float, *> {
+    val progress = remember(key) { Animatable(0f) }
+    LaunchedEffect(key) { progress.animateTo(1f, tween(durationMs, delayMs, LinearOutSlowInEasing)) }
+    return progress
+}
+
+/** An in-window sheet. Being part of the tree keeps insets, themes and tests ordinary. */
+@Composable
+fun Sheet(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val p = LocalPalette.current
+    val entrance = rememberEntrance(Unit)
+    BackHandler(onBack = onDismiss)
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = entrance.value }.background(Color.Black.copy(alpha = .62f))
+            .clickable(remember { MutableInteractionSource() }, null, onClickLabel = "Close", onClick = onDismiss))
+        Column(
+            Modifier.fillMaxWidth().statusBarsPadding().padding(top = 24.dp).graphicsLayer {
+                translationY = (1 - entrance.value) * 56.dp.toPx()
+                alpha = entrance.value
+            }.background(p.base, RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+                .border(1.dp, p.hairline, RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
+                .absorbTouches()
+                .semantics { paneTitle = title }
+                .imePadding().navigationBarsPadding()
+        ) {
+            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 14.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = Type.title, color = p.text, modifier = Modifier.weight(1f).semantics { heading() })
+                IconKey(Glyph.CLOSE, "Close", onDismiss)
+            }
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp), content = content)
+        }
+    }
+}
+
+/** A centred card that asks for one decision. */
+@Composable
+fun DecisionDialog(title: String, body: String, confirm: String, onConfirm: () -> Unit, onDismiss: () -> Unit,
+    tone: KeyTone = KeyTone.DANGER) {
+    val p = LocalPalette.current
+    val entrance = rememberEntrance(title, durationMs = 140)
+    BackHandler(onBack = onDismiss)
+    Box(Modifier.fillMaxSize().graphicsLayer { alpha = entrance.value }.background(Color.Black.copy(alpha = .66f))
+        .clickable(remember { MutableInteractionSource() }, null, onClickLabel = "Close", onClick = onDismiss),
+        contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.padding(24.dp).widthIn(max = 420.dp).background(p.card, RoundedCornerShape(20.dp))
+                .border(1.dp, p.hairline, RoundedCornerShape(20.dp))
+                .absorbTouches()
+                .semantics { paneTitle = title }.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(title, style = Type.title, color = p.text)
+            Text(body, style = Type.body, color = p.subtext)
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                KeyButton("CANCEL", onDismiss, Modifier.weight(1f))
+                KeyButton(confirm, onConfirm, Modifier.weight(1f), tone)
+            }
+        }
+    }
+}

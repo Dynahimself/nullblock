@@ -57,6 +57,17 @@ internal class TelemetryWriter(private val helper: NullBlockDatabase) {
         withContext(Dispatchers.IO) { helper.close() }
     }
 
+    /** Children first, although the cascade would cover them. Queued behind every earlier write. */
+    fun reset(): Deferred<Unit> = submit { db ->
+        db.beginTransactionNonExclusive()
+        try {
+            for (table in listOf("saved_sessions", "moves", "runs")) db.delete(table, null, null)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     fun enqueue(game: GameEngine, timing: MoveTiming?, now: Long): Deferred<Unit> {
         val state = game.snapshot()
         val move = timing?.let { MoveRecord.capture(game, it) }

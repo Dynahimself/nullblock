@@ -83,4 +83,7 @@ data class PieceMasteryStat(val pieceId: String, val draws: Long, val placements
 data class RunSummaryItem(val runId: String, val mode: GameMode, val seedCode: String, val dailyDate: LocalDate?,
     val startedAtMs: Long, val endedAtMs: Long, val activePlayMs: Long, val score: Long, val moves: Int,
     val lines: Int, val bestStreak: Int, val perfectClears: Int, val deathPieceId: String)
+data class RunPace(val moves: Int, val thinkMs: Long, val missedClears: Int) {
+    val avgThinkMs get() = if (moves == 0) 0.0 else thinkMs.toDouble() / moves
+}
 data class RunPostMortem(val summary: RunSummaryItem, val finalState: GameSnapshot, val moves: List<MoveRecord>)

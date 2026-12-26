@@ -1,0 +1,89 @@
+package dev.dyna.nullblock.ui.game
+
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import dev.dyna.nullblock.engine.TrayPiece
+import kotlin.math.hypot
+
+/**
+ * The piece in the air. Position and lift are read only inside draw and placement lambdas,
+ * so a 120 Hz drag re-records one layer and recomposes nothing. [anchor] changes only when
+ * the snapped cell does, which is what the ghost layer listens to.
+ */
+@Stable
+class DragController {
+    var slot by mutableIntStateOf(-1)
+        private set
+    var x by mutableFloatStateOf(0f)
+        private set
+    var y by mutableFloatStateOf(0f)
+        private set
+    /** 0 is resting in the tray, 1 is board scale above the finger. */
+    var lift by mutableFloatStateOf(0f)
+    /** Snapped board cell of the piece's top-left corner, or -1. */
+    var anchor by mutableIntStateOf(-1)
+        private set
+    var piece: TrayPiece? = null
+        private set
+    var held = false
+        private set
+    /** Times the piece moved on from one legal cell to a different one. */
+    var switches = 0
+        private set
+    private var valid = 0uL
+    private var lastCell = -1
+    private var startX = 0f
+    private var startY = 0f
+    private var armed = false
+
+    fun begin(slot: Int, piece: TrayPiece, valid: ULong, x: Float, y: Float) {
+        this.piece = piece
+        this.valid = valid
+        this.x = x
+        this.y = y
+        startX = x
+        startY = y
+        lift = 0f
+        anchor = -1
+        lastCell = -1
+        switches = 0
+        armed = false
+        held = true
+        this.slot = slot
+    }
+
+    /** Returns true when the piece settles over a new legal cell. */
+    fun move(x: Float, y: Float, geometry: PlayfieldGeometry, thumbLift: Float, slop: Float): Boolean {
+        val def = piece?.def ?: return false
+        if (!held) return false
+        this.x = x
+        this.y = y
+        // A plain tap must never drop a piece on whatever lies above the tray.
+        if (!armed && hypot(x - startX, y - startY) < slop) return false
+        armed = true
+        val next = SnapResolver.resolve(valid, geometry.columnOf(def, x), geometry.rowOf(def, y, thumbLift), anchor)
+        if (next == anchor) return false
+        anchor = next
+        if (next < 0 || next == lastCell) return false
+        if (lastCell >= 0) switches++
+        lastCell = next
+        return true
+    }
+
+    /** The finger is gone. The piece stays visible while it glides back to its slot. */
+    fun release() {
+        held = false
+        anchor = -1
+    }
+
+    fun clear() {
+        held = false
+        anchor = -1
+        lift = 0f
+        slot = -1
+        piece = null
+    }
+}

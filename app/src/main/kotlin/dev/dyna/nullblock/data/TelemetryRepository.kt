@@ -36,6 +36,12 @@ class TelemetryRepository(private val helper: NullBlockDatabase) {
         writer.enqueue(game, timing, timing.timestampMs)
 
     suspend fun flush() = writer.flush()
+
+    /**
+     * Deletes every run, move and saved session in one transaction. A game that was live
+     * before this call no longer has a row: drop it and checkpoint a new run instead.
+     */
+    suspend fun resetAllStats() = writer.reset().await()
     suspend fun close() = writer.close()
 
     internal suspend fun <T> read(block: SQLiteDatabase.() -> T): T {
@@ -46,6 +52,23 @@ class TelemetryRepository(private val helper: NullBlockDatabase) {
     suspend fun resume(mode: GameMode): GameEngine? = read {
         rawQuery("SELECT snapshot_json FROM saved_sessions WHERE mode=?", arrayOf(mode.name)).use {
             if (it.moveToFirst()) GameEngine.restore(SnapshotCodec.decode(it.getString(0))) else null
+        }
+    }
+
+    suspend fun bestScore(mode: GameMode): Long = read {
+        rawQuery("SELECT coalesce(max(final_score),0) FROM runs WHERE is_completed=1 AND mode=?",
+            arrayOf(mode.name)).use {
+            check(it.moveToFirst())
+            it.getLong(0)
+        }
+    }
+
+    /** Works for a run in progress, unlike the terminal-only analytics below. */
+    suspend fun pace(runId: String): RunPace = read {
+        rawQuery("SELECT count(*),coalesce(sum(think_time_ms),0),coalesce(sum(missed_clear),0) FROM moves WHERE run_id=?",
+            arrayOf(runId)).use {
+            check(it.moveToFirst())
+            RunPace(it.getInt(0), it.getLong(1), it.getInt(2))
         }
     }
 

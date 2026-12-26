@@ -1,0 +1,7 @@
+<resources>
+    <color name="splash">#1E1E2E</color>
+    <!-- Only the first frame uses this. Compose paints everything after it. -->
+    <style name="Theme.NullBlock" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/splash</item>
+    </style>
+</resources>
