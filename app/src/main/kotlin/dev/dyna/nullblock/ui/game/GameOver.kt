@@ -19,7 +19,6 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.dyna.nullblock.engine.GameMode
-import dev.dyna.nullblock.engine.SeedCode
 import dev.dyna.nullblock.ui.*
 import dev.dyna.nullblock.ui.components.*
 import dev.dyna.nullblock.ui.theme.LocalPalette
@@ -74,7 +73,7 @@ fun GameOverCard(report: RunReport, onPlayAgain: () -> Unit, onReplay: () -> Uni
                 "Moves" to "${report.moves}", "Lines" to "${report.lines}", "Peak streak" to "×${report.peakStreak}",
                 "Avg think" to seconds(report.avgThinkMs), "Missed clears" to "${report.missedClears}",
                 "Active time" to duration(report.activeMs)))
-            SeedChip(SeedCode.encode(report.info.seed), onCopied, Modifier.fillMaxWidth().padding(top = 16.dp))
+            SeedChip(report.info.seedCode, onCopied, Modifier.fillMaxWidth().padding(top = 16.dp))
             KeyButton("PLAY AGAIN", onPlayAgain, Modifier.fillMaxWidth().padding(top = 14.dp), KeyTone.PRIMARY, height = 54.dp)
             Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 KeyButton("REPLAY SEED", onReplay, Modifier.weight(1f))

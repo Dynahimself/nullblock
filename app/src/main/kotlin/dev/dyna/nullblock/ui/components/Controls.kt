@@ -216,9 +216,11 @@ fun DecisionDialog(title: String, body: String, confirm: String, onConfirm: () -
     val p = LocalPalette.current
     val entrance = rememberEntrance(title, durationMs = 140)
     BackHandler(onBack = onDismiss)
-    Box(Modifier.fillMaxSize().graphicsLayer { alpha = entrance.value }.background(Color.Black.copy(alpha = .66f))
-        .clickable(remember { MutableInteractionSource() }, null, onClickLabel = "Close", onClick = onDismiss),
+    Box(Modifier.fillMaxSize().graphicsLayer { alpha = entrance.value }.background(Color.Black.copy(alpha = .66f)),
         contentAlignment = Alignment.Center) {
+        // A clickable parent would try to merge the dialog's unmergeable pane title.
+        Box(Modifier.matchParentSize().clickable(remember { MutableInteractionSource() }, null,
+            onClickLabel = "Close", onClick = onDismiss))
         Column(
             Modifier.padding(24.dp).widthIn(max = 420.dp).background(p.card, RoundedCornerShape(20.dp))
                 .border(1.dp, p.hairline, RoundedCornerShape(20.dp))

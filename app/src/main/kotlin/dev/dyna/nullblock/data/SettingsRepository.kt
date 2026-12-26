@@ -29,20 +29,23 @@ data class AppSettings(
 
 class SettingsRepository(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
-    private inline fun <reified T : Enum<T>> read(key: String, default: T): T {
-        val value = prefs.all[key]
-        return enumValues<T>().firstOrNull { it.name == value } ?: default
+    private inline fun <reified T : Enum<T>> Map<String, *>.read(key: String, default: T): T {
+        val value = this[key] ?: return default
+        return kotlin.enums.enumEntries<T>().firstOrNull { it.name == value } ?: default
     }
 
     private val state = MutableStateFlow(with(AppSettings()) {
-        AppSettings(read("theme", theme), read("blocks", blockStyle), read("fx", fxIntensity),
-            read("haptics", haptics), read("audio", audio), read("lift", thumbLift),
-            read("ghost", ghostPreview), read("hud", liveHud), read("tray", trayLayout))
+        with(prefs.all) {
+            AppSettings(read("theme", theme), read("blocks", blockStyle), read("fx", fxIntensity),
+                read("haptics", haptics), read("audio", audio), read("lift", thumbLift),
+                read("ghost", ghostPreview), read("hud", liveHud), read("tray", trayLayout))
+        }
     })
     val settings: StateFlow<AppSettings> = state.asStateFlow()
 
     @Synchronized fun update(change: (AppSettings) -> AppSettings) {
         val next = change(state.value)
+        if (next == state.value) return
         with(next) {
             prefs.edit().putString("theme", theme.name).putString("blocks", blockStyle.name)
                 .putString("fx", fxIntensity.name).putString("haptics", haptics.name)

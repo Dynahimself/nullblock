@@ -113,6 +113,8 @@ class FxPlaybackController(private val feedback: GameFeedback) {
     internal val types = Array(64) { SpecialTileType.NONE }
     internal val armor = ByteArray(64)
     internal val vanishAt = FloatArray(64) { -1f }
+    internal var removed = 0uL
+        private set
     internal var landed = 0uL
         private set
     internal var dealt = 0
@@ -141,18 +143,6 @@ class FxPlaybackController(private val feedback: GameFeedback) {
     private var startNanos = 0L
     private var lastNanos = 0L
 
-    // One long-lived frame callback instead of a fresh capture per frame.
-    private val tick: (Long) -> Unit = { now ->
-        if (startNanos == 0L) {
-            startNanos = now
-            lastNanos = now
-        }
-        val elapsed = min((now - startNanos) / 1e6f, durationMs)
-        particles.step(elapsed, (now - lastNanos) / 1e6f)
-        lastNanos = now
-        clockMs = elapsed
-    }
-
     /** Call before the engine mutates. */
     fun capture(board: BoardView) {
         for (i in 0..63) {
@@ -177,17 +167,19 @@ class FxPlaybackController(private val feedback: GameFeedback) {
     /** [removed] is every cell that was filled at [capture] or [stamp] and is empty now. */
     fun play(level: FxIntensity, removed: ULong, cleared: Lines, events: List<FxEvent>, perfect: Boolean,
         streak: Int, points: Long, newSlots: Int, over: Boolean) {
+        this.removed = removed
         intensity = level
         lines = cleared
         dealt = newSlots
         var last = 0
-        for (e in events) last = max(last, e.wave)
+        for (i in events.indices) last = max(last, events[i].wave)
         val step = if (last == 0) 0f else min(95f, 300f / last)
 
         for (i in 0..63) {
             if ((removed shr i) and 1uL != 0uL) vanishAt[i] = arrival(i, cleared, events, step)
         }
-        for (e in events) {
+        for (index in events.indices) {
+            val e = events[index]
             val at = e.wave * step
             when (e) {
                 is FxEvent.NovaBlast -> {
@@ -245,13 +237,27 @@ class FxPlaybackController(private val feedback: GameFeedback) {
     }
 
     /** Suspends for exactly one playback. A later trigger may already own the storage on exit. */
-    suspend fun run() {
-        if (durationMs <= 0f) return
-        val mine = trigger
-        startNanos = 0L
+    suspend fun run(mine: Int = trigger) {
+        if (mine != trigger || durationMs <= 0f) return
+        startNanos = Long.MIN_VALUE
+        // One callback per playback. A new drop can reuse the buffers before
+        // Compose cancels this effect, even while a frame is being dispatched.
+        val tick: (Long) -> Unit = { now ->
+            if (mine == trigger) {
+                if (startNanos == Long.MIN_VALUE) {
+                    startNanos = now
+                    lastNanos = now
+                }
+                val elapsed = min((now - startNanos) / 1e6f, durationMs)
+                particles.step(elapsed, (now - lastNanos) / 1e6f)
+                lastNanos = now
+                clockMs = elapsed
+            }
+        }
         try {
-            while (true) {
+            while (mine == trigger) {
                 withFrameNanos(tick)
+                if (mine != trigger) return
                 fire()
                 if (clockMs >= durationMs) break
             }
@@ -265,6 +271,7 @@ class FxPlaybackController(private val feedback: GameFeedback) {
 
     private fun reset() {
         vanishAt.fill(-1f)
+        removed = 0uL
         landed = 0uL
         purged = 0uL
         dealt = 0
@@ -283,7 +290,8 @@ class FxPlaybackController(private val feedback: GameFeedback) {
         val row = cell / 8
         val col = cell % 8
         var best = Float.MAX_VALUE
-        for (e in events) {
+        for (index in events.indices) {
+            val e = events[index]
             if ((e.cells shr cell) and 1uL == 0uL) continue
             val at = e.wave * step
             when (e) {

@@ -17,6 +17,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -28,7 +30,6 @@ import dev.dyna.nullblock.data.AppSettings
 import dev.dyna.nullblock.data.LiveHudMode
 import dev.dyna.nullblock.engine.FairnessSpec
 import dev.dyna.nullblock.engine.GameMode
-import dev.dyna.nullblock.engine.SeedCode
 import dev.dyna.nullblock.flux.Ability
 import dev.dyna.nullblock.flux.Axis
 import dev.dyna.nullblock.ui.*
@@ -49,7 +50,7 @@ fun GameScreen(session: GameSession, settings: AppSettings, onSeedSheet: () -> U
             IconKey(Glyph.RESTART, "New run", onNewRun)
         }
         ScoreBlock(session, hud, settings.liveHud == LiveHudMode.MINIMAL)
-        if (settings.liveHud == LiveHudMode.NERD) NerdStrip(hud, SeedCode.encode(engine.info.seed), onSeedSheet)
+        if (settings.liveHud == LiveHudMode.NERD) NerdStrip(hud, engine.info.seedCode, onSeedSheet)
         // Drawn above its neighbours: a lifted piece may cross into the header or the Surge panel.
         Playfield(session, settings, Modifier.fillMaxWidth().weight(1f).zIndex(1f).padding(top = 6.dp))
         when {
@@ -85,9 +86,12 @@ private fun RollingScore(score: Long, key: Any?) {
         if (shown.value != score.toFloat()) shown.animateTo(score.toFloat(), tween(220, easing = LinearOutSlowInEasing))
     }
     // Float steps are exact to 16.7 million. Above that, only the settled value matters.
-    val value = if (shown.isRunning) shown.value.roundToLong() else score
+    val value by remember(shown, score) {
+        derivedStateOf { if (shown.isRunning) shown.value.roundToLong() else score }
+    }
+    val description = remember(score) { "Score ${grouped(score)}" }
     Text(grouped(value), style = Type.score, color = LocalPalette.current.text, maxLines = 1,
-        modifier = Modifier.clearAndSetSemantics { contentDescription = "Score ${grouped(score)}" })
+        modifier = Modifier.clearAndSetSemantics { contentDescription = description })
 }
 
 @Composable
@@ -103,13 +107,15 @@ private fun StreakBadge(streak: Int, window: Int) {
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Streak", style = Type.tiny, color = if (live) p.text else p.faint)
+            val density = LocalDensity.current
+            val ring = remember(density) { Stroke(with(density) { 1.5.dp.toPx() }) }
             Canvas(Modifier.size(width = 34.dp, height = 8.dp)) {
                 val r = size.height / 2
                 for (i in 0 until FairnessSpec.streakWindow) {
                     val center = Offset(r + i * (size.width - 2 * r) / (FairnessSpec.streakWindow - 1), r)
                     if (i < window) drawCircle(p.accent, r, center)
                     else drawCircle(p.raised, r - 1.dp.toPx() * .75f, center,
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx()))
+                        style = ring)
                 }
             }
         }

@@ -51,7 +51,7 @@ internal class Query<T>(val value: T?, val stale: Boolean, val failed: Boolean)
 internal fun <T> rememberQuery(vararg keys: Any?, load: suspend () -> T): Query<T> {
     var state by remember { mutableStateOf(Query<T>(null, stale = true, failed = false)) }
     LaunchedEffect(*keys) {
-        state = Query(state.value, stale = true, failed = false)
+        if (!state.stale) state = Query(state.value, stale = true, failed = false)
         state = try {
             Query(load(), stale = false, failed = false)
         } catch (ex: CancellationException) {
@@ -67,13 +67,18 @@ internal fun <T> rememberQuery(vararg keys: Any?, load: suspend () -> T): Query<
 @Composable
 fun TelemetryLab(state: LabState, telemetry: TelemetryRepository, onExport: (ExportFormat, StatsFilter) -> Unit,
     onReplay: (RunSummaryItem) -> Unit, onNotice: (String) -> Unit, modifier: Modifier = Modifier) {
+    val version by telemetry.dataVersion.collectAsState()
+    val filter = remember(state.mode, state.window) { StatsFilter(state.mode, state.window) }
+    val queries = key(telemetry, filter, version) {
+        val scope = rememberCoroutineScope()
+        remember { LabQueries(telemetry, filter, scope) }
+    }
     val open = state.openRun
     if (open != null) {
         RunPostMortemScreen(open, telemetry, { state.openRun = null }, onReplay, onNotice, modifier)
         return
     }
     val p = LocalPalette.current
-    val filter = remember(state.mode, state.window) { StatsFilter(state.mode, state.window) }
     Column(modifier.fillMaxSize().padding(top = 8.dp)) {
         Column(Modifier.padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -91,11 +96,11 @@ fun TelemetryLab(state: LabState, telemetry: TelemetryRepository, onExport: (Exp
                 style = Type.label, fitted = true) { it.name }
         }
         when (state.view) {
-            LabView.OVERVIEW -> OverviewView(telemetry, filter)
-            LabView.BOARD -> BoardView(telemetry, filter)
-            LabView.CADENCE -> CadenceView(telemetry, filter)
-            LabView.PIECES -> PiecesView(telemetry, filter)
-            LabView.RUNS -> RunsView(telemetry, filter) { state.openRun = it }
+            LabView.OVERVIEW -> OverviewView(queries)
+            LabView.BOARD -> BoardView(queries)
+            LabView.CADENCE -> CadenceView(queries)
+            LabView.PIECES -> PiecesView(queries)
+            LabView.RUNS -> RunsView(queries) { state.openRun = it }
         }
     }
 }

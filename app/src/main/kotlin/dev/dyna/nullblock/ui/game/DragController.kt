@@ -4,6 +4,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.dyna.nullblock.engine.TrayPiece
 import kotlin.math.hypot
@@ -26,12 +27,12 @@ class DragController {
     /** Snapped board cell of the piece's top-left corner, or -1. */
     var anchor by mutableIntStateOf(-1)
         private set
-    var piece: TrayPiece? = null
+    var piece by mutableStateOf<TrayPiece?>(null)
         private set
-    var held = false
+    var held by mutableStateOf(false)
         private set
     /** Times the piece moved on from one legal cell to a different one. */
-    var switches = 0
+    var switches by mutableIntStateOf(0)
         private set
     private var valid = 0uL
     private var lastCell = -1

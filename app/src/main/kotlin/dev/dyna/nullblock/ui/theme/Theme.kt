@@ -1,5 +1,6 @@
 package dev.dyna.nullblock.ui.theme
 
+import android.util.LruCache
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.LocalTextStyle
@@ -19,9 +20,11 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import dev.dyna.nullblock.data.AppSettings
 import dev.dyna.nullblock.data.BlockStyle
+import dev.dyna.nullblock.ui.game.BlockArt
 
 val LocalPalette = staticCompositionLocalOf { AppSettings().theme.palette }
 val LocalBlockStyle = staticCompositionLocalOf { BlockStyle.BEVEL_TACTILE }
+internal val LocalGlyphArt = staticCompositionLocalOf<LruCache<Float, BlockArt>?> { null }
 
 /**
  * Every style asks for tabular figures, so scores, timers and columns never jitter.
@@ -62,10 +65,19 @@ fun NullBlockTheme(settings: AppSettings, content: @Composable () -> Unit) {
             inversePrimary = p.accent
         )
     }
+    // The mastery table alone has dozens of glyphs but only a few cell sizes.
+    // Share their native paths, scoped to this skin and bounded across resizes.
+    val style = settings.blockStyle
+    val glyphs = remember(p, style) {
+        object : LruCache<Float, BlockArt>(8) {
+            override fun create(key: Float) = BlockArt(p, style, key)
+        }
+    }
     MaterialTheme(colorScheme = scheme) {
         CompositionLocalProvider(
             LocalPalette provides p,
-            LocalBlockStyle provides settings.blockStyle,
+            LocalBlockStyle provides style,
+            LocalGlyphArt provides glyphs,
             LocalTextStyle provides Type.body.copy(color = p.text),
             LocalTextSelectionColors provides TextSelectionColors(p.accent, p.accent.copy(alpha = .35f)),
             content = content

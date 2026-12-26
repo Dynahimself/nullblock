@@ -29,22 +29,26 @@ enum class Haptic(
 
 /** Effects are built once. Devices without a motor, and JVM tests, get a silent no-op. */
 class HapticEngine(context: Context, private val settings: StateFlow<AppSettings>) {
-    private val vibrator: Vibrator? = run {
-        val app = context.applicationContext
-        if (Build.VERSION.SDK_INT >= 31) {
+    private val app = context.applicationContext
+    private val motor = lazy(LazyThreadSafetyMode.NONE) {
+        val vibrator = if (Build.VERSION.SDK_INT >= 31) {
             app.getSystemService(VibratorManager::class.java)?.defaultVibrator
         } else {
             @Suppress("DEPRECATION") app.getSystemService(Vibrator::class.java)
         }
-    }?.takeIf { it.hasVibrator() }
-    private val shaped = vibrator?.hasAmplitudeControl() == true
-    private val subtle = Haptic.entries.map { build(it.subtle) }
-    private val strong = Haptic.entries.map { build(it.strong) }
+        vibrator?.takeIf { it.hasVibrator() }
+    }
+    private val shaped by lazy(LazyThreadSafetyMode.NONE) { motor.value?.hasAmplitudeControl() == true }
+    private val subtle by lazy(LazyThreadSafetyMode.NONE) { Haptic.entries.map { build(it.subtle) } }
+    private val strong by lazy(LazyThreadSafetyMode.NONE) { Haptic.entries.map { build(it.strong) } }
+    private var paused = false
     private var lastTick = 0L
 
     fun play(haptic: Haptic) {
-        val motor = vibrator ?: return
-        val effects = when (settings.value.haptics) {
+        val level = settings.value.haptics
+        if (paused || level == HapticLevel.OFF) return
+        val vibrator = motor.value ?: return
+        val effects = when (level) {
             HapticLevel.OFF -> return
             HapticLevel.SUBTLE -> subtle
             HapticLevel.STRONG -> strong
@@ -55,11 +59,18 @@ class HapticEngine(context: Context, private val settings: StateFlow<AppSettings
             if (now - lastTick < 30) return
             lastTick = now
         }
-        motor.vibrate(effects[haptic.ordinal])
+        vibrator.vibrate(effects[haptic.ordinal])
+    }
+
+    fun start() { paused = false }
+
+    fun pause() {
+        paused = true
+        cancel()
     }
 
     fun cancel() {
-        vibrator?.cancel()
+        if (motor.isInitialized()) motor.value?.cancel()
     }
 
     private fun build(p: Haptic.Pulse): VibrationEffect {

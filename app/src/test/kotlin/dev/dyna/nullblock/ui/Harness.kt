@@ -25,6 +25,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import dev.dyna.nullblock.AppGraph
 import dev.dyna.nullblock.MainActivity
+import dev.dyna.nullblock.NullBlockApp
 import dev.dyna.nullblock.audio.GameFeedback
 import dev.dyna.nullblock.audio.Haptic
 import dev.dyna.nullblock.audio.Sfx
@@ -38,6 +39,12 @@ import dev.dyna.nullblock.telemetry.MoveAnalyzer
 import dev.dyna.nullblock.telemetry.MoveTiming
 import dev.dyna.nullblock.ui.game.PlayfieldGeometry
 import dev.dyna.nullblock.ui.game.dp
+import java.io.File
+import java.time.Duration
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlin.math.exp
+import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -46,15 +53,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
+import org.junit.After
 import org.robolectric.Robolectric
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
-import java.io.File
-import java.time.Duration
-import java.time.LocalDate
-import java.time.ZoneId
-import kotlin.math.exp
-import kotlin.random.Random
 
 internal class RecordingFeedback : GameFeedback {
     val sounds = mutableListOf<Sfx>()
@@ -67,9 +69,20 @@ internal class RecordingFeedback : GameFeedback {
     }
 }
 
-internal fun testGraph(name: String, feedback: GameFeedback = RecordingFeedback(),
-    clock: () -> Long = SystemClock::elapsedRealtime) =
-    AppGraph(RuntimeEnvironment.getApplication(), "$name.db", feedback, clock)
+/** Robolectric gives each test its own process graph, plus any fixture graphs. */
+abstract class GraphTest {
+    private val fixtures = mutableListOf<AppGraph>()
+
+    protected fun testGraph(name: String, feedback: GameFeedback = RecordingFeedback(),
+        clock: () -> Long = SystemClock::elapsedRealtime) =
+        AppGraph(RuntimeEnvironment.getApplication(), "$name.db", feedback, clock).also { fixtures += it }
+
+    @After fun closeGraphs() = runBlocking {
+        val app = RuntimeEnvironment.getApplication() as NullBlockApp
+        for (graph in fixtures) graph.close()
+        app.graph.close()
+    }
+}
 
 /** Advances the paused main looper while giving IO threads real time to answer. */
 internal fun pumpUntil(what: String, condition: () -> Boolean) {
@@ -316,11 +329,13 @@ internal fun fillHistory(graph: AppGraph) {
     val random = Random(5)
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now(zone)
+    // Keep the visible times and hour bins fixed across screenshot runs.
+    val cutoff = today.atTime(21, 30).atZone(zone).toInstant().toEpochMilli()
     repeat(40) { n ->
         val day = today.minusDays(((39 - n) * .9).toLong())
         val hour = listOf(8, 12, 13, 17, 19, 20, 21, 21, 22, 23, 0)[random.nextInt(11)]
         val at = minOf(day.atTime(hour, random.nextInt(60)).atZone(zone).toInstant().toEpochMilli(),
-            System.currentTimeMillis() - (40 - n) * 1_500_000L)
+            cutoff - (40 - n) * 1_500_000L)
         val info = when (n % 5) {
             0, 2 -> RunInfo(GameMode.PURE, seedOf(1000L + n), startedAtMs = at)
             1, 4 -> RunInfo(GameMode.FLUX, seedOf(2000L + n), startedAtMs = at)

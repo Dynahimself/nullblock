@@ -22,7 +22,7 @@ import org.robolectric.annotation.SQLiteMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "w360dp-h800dp-xxhdpi")
-class ScreensTest {
+class ScreensTest : GraphTest() {
     /** First seed whose played-out position satisfies [wanted]. Positions are reached, never drawn by hand. */
     private fun findGame(graph: AppGraph, mode: GameMode, wanted: (GameEngine) -> Boolean): GameEngine {
         for (seed in 1L..400L) {
@@ -196,7 +196,8 @@ class ScreensTest {
     }
 
     @Test fun gameOver() {
-        val graph = testGraph("over")
+        var now = 0L
+        val graph = testGraph("over", clock = { now })
         repeat(2) { Bot(it, .1).play(graph, GameEngine(RunInfo(GameMode.PURE, seedOf(40L + it))), 60) }
         runBlocking { graph.telemetry.resume(GameMode.PURE)?.let { it.forfeit(); graph.telemetry.checkpoint(it).await() } }
         // One move from the end of a long run, then the losing move is played for real.
@@ -213,6 +214,7 @@ class ScreensTest {
         open(graph) {
             val session = graph.session
             val (slot, at) = bot.choose(session.engine!!)!!
+            now += 1050 // A fixed final think time, independent of IO scheduling.
             assertNotNull(session.grab(slot))
             assertTrue(session.drop(slot, at / 8, at % 8, 1))
             assertNotNull(session.report)
@@ -265,6 +267,7 @@ class ScreensTest {
 
     @Test fun settingsAndSheets() {
         val graph = testGraph("settings")
+        runBlocking { graph.telemetry.checkpoint(GameEngine(RunInfo(GameMode.PURE, seedOf(42)))).await() }
         open(graph) {
             click("New run")
             idle(400)

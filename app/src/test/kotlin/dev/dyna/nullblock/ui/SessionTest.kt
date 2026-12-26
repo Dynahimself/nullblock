@@ -24,7 +24,7 @@ import org.robolectric.annotation.SQLiteMode
 @RunWith(RobolectricTestRunner::class)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 @Config(sdk = [35])
-class SessionTest {
+class SessionTest : GraphTest() {
     private var now = 5_000L
     private val feedback = RecordingFeedback()
     private val bot = Bot(3, 1.0)
@@ -139,6 +139,8 @@ class SessionTest {
         val g = graph("surge")
         g.session.switchMode(GameMode.FLUX)
         g.settle()
+        g.session.replay(RunInfo(GameMode.FLUX, seedOf(17)))
+        g.settle()
         repeat(9) { g.move() }
         runBlocking { g.telemetry.flush() }
         rewriteSession(g, g.session.engine!!) { it.copy(charge = 100, tray = listOf(TrayPiece(PieceCatalog["LINE_1x4"]),
@@ -172,8 +174,13 @@ class SessionTest {
         val aimed = s.purgeIndex
         (0..7).firstOrNull { s.fill(Axis.COLUMN, it) == 0 }?.let(s::selectPurge)
         assertEquals("an empty line is not a target", aimed, s.purgeIndex)
+        val boardBeforePurge = s.engine!!.board
+        val survivingArmor = (0..7).count { r ->
+            val i = r * 8 + aimed
+            boardBeforePurge.special(i) == SpecialTileType.ARMOR && boardBeforePurge.armorHp(i).toInt() == 2
+        }
         s.firePurge()
-        assertEquals(0, s.fill(Axis.COLUMN, aimed))
+        assertEquals(survivingArmor, s.fill(Axis.COLUMN, aimed))
         assertTrue(s.hud.charge < 65)
         assertTrue(Sfx.ABILITY_USE in feedback.sounds)
         assertFalse(s.canReroll)

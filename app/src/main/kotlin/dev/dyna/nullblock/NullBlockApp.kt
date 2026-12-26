@@ -15,6 +15,7 @@ import dev.dyna.nullblock.ui.game.ModeMemory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 
 /** Process-wide singletons. The database has exactly one writer, so it has exactly one owner. */
 class NullBlockApp : Application() {
@@ -34,4 +35,12 @@ class AppGraph(
     val haptics = HapticEngine(context, settings.settings)
     val feedback: GameFeedback = feedback ?: DeviceFeedback(sound, haptics)
     val session = GameSession(telemetry, settings.settings, this.feedback, ModeMemory(context), scope, clock)
+
+    /** For short-lived hosts such as the screenshot harness. Activities share the live graph. */
+    internal suspend fun close() {
+        scope.cancel()
+        sound.release()
+        haptics.cancel()
+        telemetry.close()
+    }
 }

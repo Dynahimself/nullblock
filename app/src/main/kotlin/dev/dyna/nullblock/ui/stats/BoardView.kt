@@ -8,7 +8,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import dev.dyna.nullblock.data.TelemetryRepository
 import dev.dyna.nullblock.telemetry.*
 import dev.dyna.nullblock.ui.*
 import dev.dyna.nullblock.ui.components.Heading
@@ -17,8 +16,9 @@ import dev.dyna.nullblock.ui.theme.LocalPalette
 import dev.dyna.nullblock.ui.theme.Type
 
 @Composable
-internal fun BoardView(telemetry: TelemetryRepository, filter: StatsFilter) {
-    val query = rememberQuery(filter) { telemetry.heatmap(filter) to telemetry.depthCurve(filter) }
+internal fun BoardView(queries: LabQueries) {
+    val filter = queries.filter
+    val query = rememberQuery(queries) { queries.board() }
     val (map, depth) = query.value ?: return if (query.failed) EmptyLab(filter, true) else Unit
     val total = map.cells.sumOf { it.toLong() }
     if (total == 0L) return EmptyLab(filter)

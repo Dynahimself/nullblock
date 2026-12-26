@@ -1,5 +1,6 @@
 package dev.dyna.nullblock.telemetry
 
+import androidx.compose.runtime.Immutable
 import dev.dyna.nullblock.engine.*
 import dev.dyna.nullblock.flux.Ability
 import java.time.*
@@ -29,12 +30,13 @@ enum class ModeFilter { ALL, PURE, PURE_DAILY, FLUX }
 enum class TimeWindow { TODAY, DAYS_7, DAYS_30, ALL_TIME }
 
 /** Runs belong to the local calendar day they started. Windows include today. */
+@Immutable
 data class StatsFilter(
     val mode: ModeFilter = ModeFilter.ALL, val window: TimeWindow = TimeWindow.ALL_TIME,
     val zone: ZoneId = ZoneId.systemDefault(), val today: LocalDate = LocalDate.now(zone)
 ) {
     internal val where: String
-    internal val args: Array<String>
+    private val args: Array<String>
     init {
         val clauses = mutableListOf("r.is_completed=1")
         val params = mutableListOf<String>()
@@ -58,7 +60,15 @@ data class StatsFilter(
         args = params.toTypedArray()
     }
 
-    internal fun hour(ms: Long) = Instant.ofEpochMilli(ms).atZone(zone).hour
+    internal fun argsThrough(last: Long) = args + last.toString()
+
+    internal fun hour(ms: Long): Int {
+        // Apply the actual offset at each instant, including DST folds and
+        // fractional-hour zones, without building a ZonedDateTime per move.
+        val instant = Instant.ofEpochMilli(ms)
+        val localSeconds = instant.epochSecond + zone.rules.getOffset(instant).totalSeconds
+        return (Math.floorMod(localSeconds, 86400L) / 3600L).toInt()
+    }
 }
 
 /** All rates are percentages in 0..100. Occupancy is a cell count, 0..64. */
@@ -80,6 +90,7 @@ data class MoveDepthCurvePoint(val first: Int, val last: Int, val avgOccupancy: 
     val avgHoles: Double, val avgThinkMs: Double)
 data class PieceMasteryStat(val pieceId: String, val draws: Long, val placements: Long,
     val avgThinkMs: Double, val clearRate: Double, val missedClearRate: Double, val killerCount: Long)
+@Immutable
 data class RunSummaryItem(val runId: String, val mode: GameMode, val seedCode: String, val dailyDate: LocalDate?,
     val startedAtMs: Long, val endedAtMs: Long, val activePlayMs: Long, val score: Long, val moves: Int,
     val lines: Int, val bestStreak: Int, val perfectClears: Int, val deathPieceId: String)

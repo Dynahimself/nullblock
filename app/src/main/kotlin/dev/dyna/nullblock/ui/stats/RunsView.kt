@@ -40,17 +40,18 @@ import dev.dyna.nullblock.ui.theme.Type
 private const val PAGE = 50
 
 @Composable
-internal fun RunsView(telemetry: TelemetryRepository, filter: StatsFilter, onOpen: (String) -> Unit) {
+internal fun RunsView(queries: LabQueries, onOpen: (String) -> Unit) {
+    val filter = queries.filter
     var limit by remember(filter) { mutableIntStateOf(PAGE) }
     // One extra row answers "is there more" without a second query.
-    val query = rememberQuery(filter, limit) { telemetry.runs(filter, limit + 1) }
+    val query = rememberQuery(queries, limit) { queries.runs(limit + 1) }
     val runs = query.value ?: return if (query.failed) EmptyLab(filter, true) else Unit
     if (runs.isEmpty()) return EmptyLab(filter)
     val best = remember(runs) { runs.maxOf { it.score } }
     LazyColumn(Modifier.fillMaxSize().alpha(if (query.stale) .55f else 1f),
         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(runs.take(limit), key = { it.runId }) { RunRow(it, it.score == best) { onOpen(it.runId) } }
+        items(runs.subList(0, minOf(limit, runs.size)), key = { it.runId }) { RunRow(it, it.score == best) { onOpen(it.runId) } }
         if (runs.size > limit) item {
             KeyButton("SHOW $PAGE MORE", { limit += PAGE }, Modifier.fillMaxWidth())
         }
@@ -94,10 +95,9 @@ internal fun RunPostMortemScreen(id: String, telemetry: TelemetryRepository, onB
     onNotice: (String) -> Unit, modifier: Modifier = Modifier) {
     val p = LocalPalette.current
     BackHandler(onBack = onBack)
-    // Boxed, so a missing run is an answer rather than an endless wait.
-    val query = rememberQuery(id) { listOf(telemetry.postMortem(id)) }
+    val query = rememberQuery(id) { telemetry.postMortem(id) }
     Column(modifier.fillMaxSize().padding(top = 8.dp)) {
-        val post = query.value?.single()
+        val post = query.value
         Row(Modifier.padding(horizontal = 14.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             IconKey(Glyph.BACK, "Back to runs", onBack)
             Column(Modifier.weight(1f)) {
@@ -169,12 +169,15 @@ private fun PostMortem(post: RunPostMortem, onNotice: (String) -> Unit) {
                 "${pieceLabel(move.pieceId)}, +${move.points}")
             Legend("Board filled" to { LineKey(p.data) }, "Line clear" to { DotKey(p.accent, 6.dp) })
             val pick = { i: Int -> picked = if (picked == i) -1 else i }
-            MoveSeries(post.moves.map { it.metrics.occupancyRatio * 100 }, "%", p.data, bars = false, picked, pick,
+            val occupancy = remember(post) { post.moves.map { it.metrics.occupancyRatio * 100 } }
+            val clears = remember(post) { post.moves.indices.filter { post.moves[it].lines.count > 0 } }
+            val timings = remember(post) { post.moves.map { it.timing.thinkMs / 1000.0 } }
+            MoveSeries(occupancy, "%", p.data, bars = false, picked, pick,
                 Modifier.height(92.dp).semantics { contentDescription = "Board occupancy after each move" }, ceiling = 100.0, axis = false,
-                marks = post.moves.indices.filter { post.moves[it].lines.count > 0 })
+                marks = clears)
             Text("Think time" + if (move == null) "" else ": " + seconds(move.timing.thinkMs.toDouble()), style = Type.label,
                 color = p.subtext, modifier = Modifier.padding(top = 6.dp, bottom = 2.dp))
-            MoveSeries(post.moves.map { it.timing.thinkMs / 1000.0 }, "s", p.subtext, bars = true, picked, pick,
+            MoveSeries(timings, "s", p.subtext, bars = true, picked, pick,
                 Modifier.height(92.dp).semantics { contentDescription = "Think time for each move" })
         }
         Panel {

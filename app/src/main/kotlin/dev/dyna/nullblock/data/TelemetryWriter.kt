@@ -7,6 +7,9 @@ import dev.dyna.nullblock.engine.*
 import dev.dyna.nullblock.telemetry.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONObject
 
 /** The median averages the middle pair, p95 uses nearest rank. Input must be sorted. */
@@ -29,6 +32,11 @@ internal fun Cursor.p95(n: Int): Long {
  */
 internal class TelemetryWriter(private val helper: NullBlockDatabase) {
     private class Entry(val write: (SQLiteDatabase) -> Unit, val ack: CompletableDeferred<Unit>)
+    private val version = MutableStateFlow(0L)
+    val dataVersion = version.asStateFlow()
+    private val outstanding = AtomicInteger()
+    @Volatile private var failed = false
+    @Volatile private var closed = false
     private val queue = Channel<Entry>(Channel.UNLIMITED)
     private val worker = CoroutineScope(Dispatchers.IO.limitedParallelism(1)).launch {
         var failure: Exception? = null
@@ -39,19 +47,33 @@ internal class TelemetryWriter(private val helper: NullBlockDatabase) {
                 entry.ack.complete(Unit)
             } catch (ex: Exception) {
                 failure = ex
+                failed = true
                 entry.ack.completeExceptionally(ex)
+            } finally {
+                outstanding.decrementAndGet()
             }
         }
     }
 
     private fun submit(write: (SQLiteDatabase) -> Unit): Deferred<Unit> {
         val ack = CompletableDeferred<Unit>()
-        check(queue.trySend(Entry(write, ack)).isSuccess) { "Writer closed" }
+        outstanding.incrementAndGet()
+        if (!queue.trySend(Entry(write, ack)).isSuccess) {
+            outstanding.decrementAndGet()
+            error("Writer closed")
+        }
         return ack
     }
 
-    suspend fun flush() = submit {}.await()
+    // Dashboard reads normally have nothing to drain. Keep the FIFO barrier
+    // for pending writes and propagate a failed writer even after it drains.
+    suspend fun flush() {
+        check(!closed) { "Writer closed" }
+        if (outstanding.get() != 0 || failed) submit {}.await()
+    }
+
     suspend fun close() {
+        closed = true
         queue.close()
         worker.join()
         withContext(Dispatchers.IO) { helper.close() }
@@ -66,6 +88,7 @@ internal class TelemetryWriter(private val helper: NullBlockDatabase) {
         } finally {
             db.endTransaction()
         }
+        version.value++
     }
 
     fun enqueue(game: GameEngine, timing: MoveTiming?, now: Long): Deferred<Unit> {
@@ -107,13 +130,14 @@ internal class TelemetryWriter(private val helper: NullBlockDatabase) {
             } finally {
                 db.endTransaction()
             }
+            if (death != null) version.value++
         }
     }
 
-    private fun runValues(s: GameSnapshot, death: Death?, now: Long, snapshot: String) = ContentValues().apply {
+    private fun runValues(s: GameSnapshot, death: Death?, now: Long, snapshot: String) = ContentValues(24).apply {
         put("run_id", s.info.runId)
         put("mode", s.info.mode.name)
-        put("seed_code", SeedCode.encode(s.info.seed))
+        put("seed_code", s.info.seedCode)
         put("seed_long", s.info.seed)
         put("daily_date", s.info.dailyDate?.toString())
         put("started_at_ms", s.info.startedAtMs)
@@ -142,7 +166,7 @@ internal class TelemetryWriter(private val helper: NullBlockDatabase) {
         }
     }
 
-    private fun moveValues(id: String, m: MoveRecord) = ContentValues().apply {
+    private fun moveValues(id: String, m: MoveRecord) = ContentValues(26).apply {
         put("run_id", id)
         put("move_index", m.index)
         put("timestamp_ms", m.timing.timestampMs)

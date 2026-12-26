@@ -22,6 +22,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        graph.haptics.start()
         graph.sound.start()
     }
 
@@ -37,9 +38,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        graph.session.checkpoint()
+        // onPause already banked time and queued the checkpoint.
         graph.sound.pause()
-        graph.haptics.cancel()
+        graph.haptics.pause()
         super.onStop()
     }
 

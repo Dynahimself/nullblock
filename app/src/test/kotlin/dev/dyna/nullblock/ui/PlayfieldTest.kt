@@ -1,6 +1,10 @@
 package dev.dyna.nullblock.ui
 
 import android.view.MotionEvent
+import androidx.compose.runtime.BroadcastFrameClock
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 import dev.dyna.nullblock.AppGraph
 import dev.dyna.nullblock.audio.Sfx
 import dev.dyna.nullblock.data.FxIntensity
@@ -23,7 +27,7 @@ import org.robolectric.annotation.SQLiteMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "w360dp-h800dp-xxhdpi")
-class PlayfieldTest {
+class PlayfieldTest : GraphTest() {
     private val feedback = RecordingFeedback()
 
     private fun play(name: String, block: Phone.(AppGraph, Field) -> Unit) {
@@ -114,6 +118,12 @@ class PlayfieldTest {
             touch(MotionEvent.ACTION_MOVE, f.fingerX(def, 18) + it % 7 * 4, f.fingerY(def, 18) - it % 5 * 5)
         }
         assertEquals("pointer motion recomposed the tree", before, recompositions)
+        repeat(72) {
+            val anchor = if (it % 2 == 0) 19 else 18
+            touch(MotionEvent.ACTION_MOVE, f.fingerX(def, anchor), f.fingerY(def, anchor))
+        }
+        assertEquals("moving between empty targets recomposed the tree", before, recompositions)
+        println("AUDIT 132 ACTION_MOVE events: ${recompositions - before} recompositions")
         touch(MotionEvent.ACTION_UP, f.fingerX(def, 18), f.fingerY(def, 18))
         assertEquals(0f, graph.session.fx.clockMs, 40f)
         idle(620)
@@ -125,6 +135,58 @@ class PlayfieldTest {
             await(landmark)
             assertStill(tab)
         }
+    }
+
+    @Test fun openSheetsAndBothResetDialogsGoIdle() = play("sheets-idle") { _, _ ->
+        fun still(label: String) {
+            idle(900)
+            val before = frames.requested
+            idle(4000)
+            assertEquals(label, before, frames.requested)
+        }
+        for (title in listOf("New run", "Seed and fairness")) {
+            click(title)
+            still(title)
+            click("Close")
+        }
+        click("SETTINGS")
+        await("RESET ALL STATS")
+        click("RESET ALL STATS")
+        await("Reset all stats?")
+        still("reset")
+        click("CONTINUE")
+        await("Delete everything now?")
+        still("confirmation")
+        click("CANCEL")
+    }
+
+    @Test fun supersededFrameCannotAdvanceNewEffectsOrFireTheirCues() = runBlocking {
+        val clock = BroadcastFrameClock()
+        val fx = FxPlaybackController(feedback)
+        fun trigger() {
+            fx.capture(BoardState())
+            fx.play(FxIntensity.FULL, 255uL, Lines(1), emptyList(), false, 1, 100, 0, false)
+        }
+        trigger()
+        val old = launch(clock, start = CoroutineStart.UNDISPATCHED) { fx.run() }
+        clock.sendFrame(10_000_000)
+        yield()
+        trigger()
+        val sounds = feedback.sounds.size
+        // The next vsync arrives before LaunchedEffect has cancelled the old job.
+        clock.sendFrame(150_000_000)
+        yield()
+        assertEquals(0f, fx.clockMs, 0f)
+        assertEquals(sounds, feedback.sounds.size)
+        assertTrue(old.isCompleted)
+        val current = launch(clock, start = CoroutineStart.UNDISPATCHED) { fx.run() }
+        for (ms in listOf(160L, 190L, 720L)) {
+            clock.sendFrame(ms * 1_000_000)
+            yield()
+        }
+        assertEquals(sounds + 1, feedback.sounds.size)
+        assertEquals(-1f, fx.clockMs, 0f)
+        assertTrue(current.isCompleted)
     }
 
     @Test fun effectsStayInsideTheirPoolAndTimeBudget() {

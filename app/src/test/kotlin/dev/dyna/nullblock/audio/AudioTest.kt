@@ -1,9 +1,19 @@
 package dev.dyna.nullblock.audio
 
+import android.media.SoundPool
 import android.os.Vibrator
 import dev.dyna.nullblock.data.AppSettings
 import dev.dyna.nullblock.data.AudioVolume
 import dev.dyna.nullblock.data.HapticLevel
+import dev.dyna.nullblock.ui.pumpUntil
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,14 +26,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import kotlin.math.PI
-import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.hypot
-import kotlin.math.sin
+import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -98,6 +101,41 @@ class AudioTest {
         }
         assertFalse(File(app.cacheDir, "sfx_v1").exists())
         assertEquals(listOf(0f, .25f, .58f, 1f), AudioVolume.entries.map { it.gain })
+    }
+
+    @Test fun mutedStartupEnableMuteAndStop() {
+        val app = RuntimeEnvironment.getApplication()
+        val settings = MutableStateFlow(AppSettings(audio = AudioVolume.OFF))
+        val engine = SoundEngine(app, settings, CoroutineScope(Dispatchers.Main.immediate), enabled = true)
+        fun pool() = ReflectionHelpers.getField<SoundPool?>(engine, "pool")
+        fun streams() = ReflectionHelpers.getField<IntArray>(engine, "streams")
+        engine.start()
+        assertNull(ReflectionHelpers.getField<Any?>(engine, "loading"))
+        assertNull(pool())
+        assertFalse(File(app.cacheDir, "sfx_v1").exists())
+        settings.value = AppSettings(audio = AudioVolume.LOW)
+        engine.preview(Sfx.CLEAR_3)
+        pumpUntil("sound pool") { pool() != null }
+        val path = File(app.cacheDir, "sfx_v1/clear_3.wav").path
+        val sounds = shadowOf(pool()!!)
+        sounds.notifyPathLoaded(path, true)
+        assertTrue(sounds.wasPathPlayed(path))
+        assertTrue(streams().any { it != 0 })
+        settings.value = AppSettings(audio = AudioVolume.OFF)
+        assertTrue(streams().all { it == 0 })
+        sounds.clearPlayed()
+        engine.play(Sfx.CLEAR_3)
+        assertFalse(sounds.wasPathPlayed(path))
+        settings.value = AppSettings(audio = AudioVolume.HIGH)
+        engine.play(Sfx.CLEAR_3)
+        assertTrue(sounds.wasPathPlayed(path))
+        engine.pause()
+        assertTrue(streams().all { it == 0 })
+        sounds.clearPlayed()
+        engine.play(Sfx.CLEAR_3)
+        assertFalse(sounds.wasPathPlayed(path))
+        engine.release()
+        assertNull(pool())
     }
 
     @Test fun hapticsFollowTheirLevel() {

@@ -11,7 +11,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.dyna.nullblock.data.TelemetryRepository
 import dev.dyna.nullblock.engine.PieceCatalog
 import dev.dyna.nullblock.telemetry.*
 import dev.dyna.nullblock.ui.*
@@ -23,8 +22,9 @@ import dev.dyna.nullblock.ui.theme.Type
 private enum class PieceSort { KILLERS, CLEARS, MISSED, THINK, DRAWS }
 
 @Composable
-internal fun PiecesView(telemetry: TelemetryRepository, filter: StatsFilter) {
-    val query = rememberQuery(filter) { telemetry.mastery(filter) }
+internal fun PiecesView(queries: LabQueries) {
+    val filter = queries.filter
+    val query = rememberQuery(queries) { queries.pieces() }
     val pieces = query.value ?: return if (query.failed) EmptyLab(filter, true) else Unit
     if (pieces.all { it.draws == 0L }) return EmptyLab(filter)
     val p = LocalPalette.current

@@ -66,7 +66,17 @@ for task in "$@"; do
         assembleDebug) test -s app/build/outputs/apk/debug/app-debug.apk ;;
         assembleRelease|assemble|build|packageRelease)
             test -s "$apk"
-            java -jar "$ANDROID_HOME/build-tools/36.0.0/lib/apksigner.jar" verify --verbose "$apk"
+            test -s app/build/outputs/mapping/release/mapping.txt
+            sdk="$ANDROID_HOME/build-tools/36.0.0"
+            java -jar "$sdk/lib/apksigner.jar" verify --verbose "$apk"
+            "$sdk/aapt2" dump badging "$apk" |
+                grep -E '^(package:|minSdkVersion:|targetSdkVersion:|application:|launchable-activity:)'
+            "$sdk/dexdump" "$apk" | awk '
+                /^Opened / { print }
+                /Class descriptor.*Ldev\/dyna\/nullblock\/MainActivity;/ { activity = 1; print }
+                /Class descriptor.*Ldev\/dyna\/nullblock\/NullBlockApp;/ { app = 1; print }
+                END { exit !(activity && app) }'
+            stat -c 'Signed APK: %s bytes' "$apk"
             ;;
     esac
 done
@@ -75,8 +85,8 @@ REMOTE
 # Collect diagnostics even after failures. Only build outputs ever travel back.
 mkdir -p app/build
 if ssh laptop "test -d $stage/app/build"; then
-    rsync -az --delete --include='/reports/***' --include='/test-results/***' \
-        --include='/screenshots*/***' --include='/outputs/' --include='/outputs/apk/***' \
+    rsync -az --delete --include='/compose_compiler/***' --include='/reports/***' --include='/test-results/***' \
+        --include='/screenshots*/***' --include='/outputs/' --include='/outputs/apk/***' --include='/outputs/mapping/***' \
         --exclude='*' "laptop:$stage/app/build/" app/build/
 fi
 exit "$result"

@@ -6,9 +6,12 @@ import dev.dyna.nullblock.engine.*
 import dev.dyna.nullblock.flux.Ability
 import dev.dyna.nullblock.telemetry.*
 import kotlinx.coroutines.*
-import org.json.JSONObject
+import android.util.JsonReader
+import java.io.StringReader
 import java.time.LocalDate
 
+private const val SUMMARY = """run_id,mode,seed_code,daily_date,started_at_ms,ended_at_ms,active_play_ms,
+    final_score,total_moves,total_lines_cleared,max_combo_streak,perfect_clears,death_piece_id"""
 private const val RUNS = " FROM runs r WHERE "
 private const val MOVES = " FROM runs r JOIN moves m ON m.run_id=r.run_id WHERE "
 
@@ -28,6 +31,7 @@ private fun ratio(total: Long, n: Long) = if (n == 0L) 0.0 else total.toDouble()
 class TelemetryRepository(private val helper: NullBlockDatabase) {
     private val writer = TelemetryWriter(helper)
     val exporter = TelemetryExporter(this)
+    val dataVersion = writer.dataVersion
 
     fun checkpoint(game: GameEngine, now: Long = System.currentTimeMillis()) =
         writer.enqueue(game, null, now)
@@ -74,7 +78,7 @@ class TelemetryRepository(private val helper: NullBlockDatabase) {
 
     internal class Selection(filter: StatsFilter, last: Long) {
         val where = "${filter.where} AND r.completion_index<=?"
-        val args = filter.args + last.toString()
+        val args = filter.argsThrough(last)
     }
 
     internal suspend fun <T> read(filter: StatsFilter, block: SQLiteDatabase.(Selection) -> T): T = read {
@@ -89,7 +93,13 @@ class TelemetryRepository(private val helper: NullBlockDatabase) {
         val scoreSql = "SELECT final_score$RUNS${selection.where} ORDER BY final_score"
         val median = rawQuery(scoreSql, selection.args).use { it.median(it.count) }
         val thinkSql = "SELECT think_time_ms$MOVES${selection.where} ORDER BY think_time_ms"
-        val times = rawQuery(thinkSql, selection.args).use { it.median(it.count) to it.p95(it.count) }
+        val medianThink: Double
+        val p95: Long
+        rawQuery(thinkSql, selection.args).use {
+            val n = it.count
+            medianThink = it.median(n)
+            p95 = it.p95(n)
+        }
         rawQuery("""SELECT max(final_score),avg(final_score),count(*),sum(active_play_ms),
             sum(total_moves),sum(total_lines_cleared),max(max_combo_streak),sum(perfect_clears),
             sum(missed_clear_count),sum(hesitation_switches_total),
@@ -99,7 +109,7 @@ class TelemetryRepository(private val helper: NullBlockDatabase) {
             val lines = it.getLong(5)
             OverviewStats(it.getLong(0), it.getDouble(1), median, it.getLong(2), it.getLong(3),
                 moves, lines, it.getInt(6), it.getLong(7), ratio(lines, moves) * 10,
-                ratio(it.getLong(8), moves) * 100, it.getDouble(10), times.first, times.second,
+                ratio(it.getLong(8), moves) * 100, it.getDouble(10), medianThink, p95,
                 ratio(it.getLong(9), moves))
         }
     }
@@ -110,8 +120,9 @@ class TelemetryRepository(private val helper: NullBlockDatabase) {
         rawQuery("SELECT run_id,started_at_ms,final_score$RUNS${selection.where} ORDER BY started_at_ms,run_id",
             selection.args).each {
             if (points.size >= 10) sum -= points[points.size - 10].score
-            sum += getLong(2)
-            points += ScoreTrendPoint(getString(0), getLong(1), getLong(2),
+            val score = getLong(2)
+            sum += score
+            points += ScoreTrendPoint(getString(0), getLong(1), score,
                 sum.toDouble() / minOf(10, points.size + 1))
         }
         points
@@ -128,16 +139,18 @@ class TelemetryRepository(private val helper: NullBlockDatabase) {
 
     suspend fun heatmap(f: StatsFilter = StatsFilter()): PlacementHeatmap = read(f) { selection ->
         val map = PlacementHeatmap()
-        rawQuery("""SELECT piece_id,placed_row,placed_col,rows_cleared_mask,cols_cleared_mask
+        // One integer across the CursorWindow for the 6-bit anchor and two 8-bit masks.
+        rawQuery("""SELECT piece_id,placed_row*8+placed_col | (rows_cleared_mask<<6) | (cols_cleared_mask<<14)
             $MOVES${selection.where}""", selection.args).each {
             val piece = PieceCatalog[getString(0)]
-            val origin = getInt(1) * 8 + getInt(2)
+            val packed = getInt(1)
+            val origin = packed and 63
             for (i in 0 until piece.cellCount) map.cells[origin + piece.offset(i)]++
-            val rows = getInt(3)
-            val cols = getInt(4)
-            for (i in 0..7) {
-                map.rowClears[i] += (rows shr i) and 1
-                map.colClears[i] += (cols shr i) and 1
+            var lines = packed ushr 6
+            while (lines != 0) {
+                val bit = lines.countTrailingZeroBits()
+                if (bit < 8) map.rowClears[bit]++ else map.colClears[bit - 8]++
+                lines = lines and (lines - 1)
             }
         }
         map
@@ -176,8 +189,14 @@ class TelemetryRepository(private val helper: NullBlockDatabase) {
         val draws = mutableMapOf<String, Long>()
         val killers = mutableMapOf<String, Long>()
         rawQuery("SELECT draw_counts,death_piece_id$RUNS${selection.where}", selection.args).each {
-            val counts = JSONObject(getString(0))
-            for (key in counts.keys()) draws[key] = (draws[key] ?: 0) + counts.getLong(key)
+            JsonReader(StringReader(getString(0))).use { counts ->
+                counts.beginObject()
+                while (counts.hasNext()) {
+                    val key = counts.nextName()
+                    draws[key] = (draws[key] ?: 0) + counts.nextLong()
+                }
+                counts.endObject()
+            }
             val killer = getString(1)
             killers[killer] = (killers[killer] ?: 0) + 1
         }
@@ -198,49 +217,37 @@ class TelemetryRepository(private val helper: NullBlockDatabase) {
     suspend fun runs(f: StatsFilter = StatsFilter(), limit: Int = 100, offset: Int = 0): List<RunSummaryItem> = read(f) { selection ->
         require(limit > 0 && offset >= 0)
         val list = mutableListOf<RunSummaryItem>()
-        rawQuery("""SELECT run_id,mode,seed_code,daily_date,started_at_ms,ended_at_ms,active_play_ms,
-            final_score,total_moves,total_lines_cleared,max_combo_streak,perfect_clears,death_piece_id
-            $RUNS${selection.where} ORDER BY started_at_ms DESC,run_id DESC LIMIT $limit OFFSET $offset""",
-            selection.args).each { list += summary() }
+        rawQuery("SELECT $SUMMARY$RUNS${selection.where} ORDER BY started_at_ms DESC,run_id DESC LIMIT ? OFFSET ?",
+            selection.args + arrayOf(limit.toString(), offset.toString())).each { list += summary() }
         list
     }
 
     suspend fun postMortem(id: String): RunPostMortem? = read {
         val args = arrayOf(id)
-        val run = rawQuery("SELECT * FROM runs WHERE run_id=? AND is_completed=1", args).use {
+        val summary: RunSummaryItem
+        val snapshot: GameSnapshot
+        rawQuery("SELECT $SUMMARY,death_snapshot FROM runs WHERE run_id=? AND is_completed=1", args).use {
             if (!it.moveToFirst()) return@read null
-            it.summary() to SnapshotCodec.decode(it.getString(it.getColumnIndexOrThrow("death_snapshot")))
+            summary = it.summary()
+            snapshot = SnapshotCodec.decode(it.getString(13))
         }
-        val records = mutableListOf<MoveRecord>()
-        rawQuery("SELECT * FROM moves WHERE run_id=? ORDER BY move_index", args).each {
-            records += moveRecord()
+        val records = ArrayList<MoveRecord>(summary.moves)
+        rawQuery("""SELECT move_index,think_time_ms,drag_duration_ms,hesitation_switches,timestamp_ms,
+            piece_id,piece_cells,placed_row,placed_col,rows_cleared_mask,cols_cleared_mask,points_earned,
+            score_after,combo_streak_after,perfect_clear,occupancy_after,isolated_holes_after,
+            surface_roughness_after,max_empty_square_after,valid_placements_after,max_possible_lines,
+            missed_clear,specials_triggered_mask,ability_used FROM moves WHERE run_id=? ORDER BY move_index""", args).each {
+            val timing = MoveTiming(getLong(1), getLong(2), getInt(3), getLong(4))
+            val lines = Lines(getInt(9) or (getInt(10) shl 8))
+            val metrics = BoardMetrics(getInt(15), getInt(16), getInt(17), getInt(18), getInt(19), getInt(20), getInt(21) != 0)
+            val used = getString(23)?.split(",")?.map(Ability::valueOf)
+            records += MoveRecord(getInt(0), timing, getString(5), getInt(6), getInt(7), getInt(8), lines,
+                getLong(11), getLong(12), getInt(13), getInt(14) != 0, metrics, getInt(22), used.orEmpty())
         }
-        RunPostMortem(run.first, run.second, records)
+        RunPostMortem(summary, snapshot, records)
     }
 
-    private fun Cursor.summary(): RunSummaryItem {
-        fun string(name: String): String = getString(getColumnIndexOrThrow(name))
-        fun number(name: String) = getLong(getColumnIndexOrThrow(name))
-        return RunSummaryItem(string("run_id"), GameMode.valueOf(string("mode")), string("seed_code"),
-            getString(getColumnIndexOrThrow("daily_date"))?.let(LocalDate::parse),
-            number("started_at_ms"), number("ended_at_ms"), number("active_play_ms"),
-            number("final_score"), number("total_moves").toInt(), number("total_lines_cleared").toInt(),
-            number("max_combo_streak").toInt(), number("perfect_clears").toInt(), string("death_piece_id"))
-    }
-
-    private fun Cursor.moveRecord(): MoveRecord {
-        fun int(name: String) = getInt(getColumnIndexOrThrow(name))
-        fun long(name: String) = getLong(getColumnIndexOrThrow(name))
-        val metrics = BoardMetrics(int("occupancy_after"), int("isolated_holes_after"),
-            int("surface_roughness_after"), int("max_empty_square_after"), int("valid_placements_after"),
-            int("max_possible_lines"), int("missed_clear") != 0)
-        val timing = MoveTiming(long("think_time_ms"), long("drag_duration_ms"),
-            int("hesitation_switches"), long("timestamp_ms"))
-        val lines = Lines(int("rows_cleared_mask") or (int("cols_cleared_mask") shl 8))
-        val used = getString(getColumnIndexOrThrow("ability_used"))?.split(",")?.map(Ability::valueOf)
-        return MoveRecord(int("move_index"), timing, getString(getColumnIndexOrThrow("piece_id")),
-            int("piece_cells"), int("placed_row"), int("placed_col"), lines, long("points_earned"),
-            long("score_after"), int("combo_streak_after"), int("perfect_clear") != 0,
-            metrics, int("specials_triggered_mask"), used.orEmpty())
-    }
+    private fun Cursor.summary() = RunSummaryItem(getString(0), GameMode.valueOf(getString(1)), getString(2),
+        getString(3)?.let(LocalDate::parse), getLong(4), getLong(5), getLong(6), getLong(7),
+        getInt(8), getInt(9), getInt(10), getInt(11), getString(12))
 }

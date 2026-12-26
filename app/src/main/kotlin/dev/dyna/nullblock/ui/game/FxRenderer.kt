@@ -1,5 +1,6 @@
 package dev.dyna.nullblock.ui.game
 
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -15,6 +16,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /** Constant-width strokes for the effects layer, sized once per layout. */
+@Immutable
 class FxInk(cell: Float) {
     val ring = Stroke(cell * .12f)
     val thinRing = Stroke(cell * .05f)
@@ -57,8 +59,10 @@ private fun DrawScope.landing(fx: FxPlaybackController, now: Float, cell: Float)
     val t = unit(now, 0f, 150f)
     if (t >= 1f) return
     val grow = cell * .06f * (1 - t)
-    for (i in 0..63) {
-        if ((fx.landed shr i) and 1uL == 0uL || fx.vanishAt[i] >= 0f) continue
+    var cells = fx.landed and fx.removed.inv()
+    while (cells != 0uL) {
+        val i = cells.countTrailingZeroBits()
+        cells = cells and (cells - 1uL)
         drawRoundRect(Color.White, Offset(i % 8 * cell - grow, i / 8 * cell - grow),
             Size(cell + 2 * grow, cell + 2 * grow), CornerRadius(cell * .22f), alpha = .42f * (1 - t))
     }
@@ -67,9 +71,11 @@ private fun DrawScope.landing(fx: FxPlaybackController, now: Float, cell: Float)
 /** Tiles that left the board hold their place until their wave arrives, flare, then collapse. */
 private fun DrawScope.departures(fx: FxPlaybackController, now: Float, art: BlockArt, rich: Boolean) {
     val cell = art.cell
-    for (i in 0..63) {
+    var cells = fx.removed
+    while (cells != 0uL) {
+        val i = cells.countTrailingZeroBits()
+        cells = cells and (cells - 1uL)
         val start = fx.vanishAt[i]
-        if (start < 0f) continue
         val t = if (rich) unit(now, start, 185f) else unit(now, 0f, 200f)
         if (t >= 1f) continue
         val x = i % 8 * cell

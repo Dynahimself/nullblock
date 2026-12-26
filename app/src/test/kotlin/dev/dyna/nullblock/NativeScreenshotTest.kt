@@ -2,9 +2,12 @@ package dev.dyna.nullblock
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.os.Looper
 import android.view.View
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.ComposeView
+import dev.dyna.nullblock.ui.GraphTest
+import java.io.File
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -13,13 +16,11 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import android.os.Looper
-import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "w360dp-h800dp-xxhdpi")
-class NativeScreenshotTest {
+class NativeScreenshotTest : GraphTest() {
     @Test fun shell() {
         val file = captureNativePng("shell") { NullBlockShell() }
         assertArrayEquals(byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10),

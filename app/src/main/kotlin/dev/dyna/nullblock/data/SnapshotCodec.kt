@@ -11,7 +11,7 @@ object SnapshotCodec {
     fun encode(s: GameSnapshot): String = JSONObject().apply {
         put("v", FairnessSpec.version)
         put("id", s.info.runId)
-        put("seed", SeedCode.encode(s.info.seed))
+        put("seed", s.info.seedCode)
         put("mode", s.info.mode.name)
         put("date", s.info.dailyDate?.toString())
         put("start", s.info.startedAtMs)

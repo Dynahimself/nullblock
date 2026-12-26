@@ -71,7 +71,7 @@ fun SettingsScreen(repository: SettingsRepository, feedback: GameFeedback, onExp
                 }) { it.title }
                 Choice("Sound", AudioVolume.entries, s.audio, { next ->
                     repository.update { it.copy(audio = next) }
-                    feedback.play(Sfx.CLEAR_3)
+                    feedback.preview(Sfx.CLEAR_3)
                 }) { if (it == AudioVolume.MEDIUM) "Med" else it.title }
                 Choice("Thumb lift", ThumbLift.entries, s.thumbLift, { next -> repository.update { it.copy(thumbLift = next) } }) {
                     if (it == ThumbLift.MEDIUM) "Med" else it.title
@@ -160,6 +160,10 @@ private fun TileStrip(palette: Palette, style: BlockStyle, side: Dp) {
     val px = with(LocalDensity.current) { side.toPx() }
     val art = remember(palette, style, px) { BlockArt(palette, style, px) }
     Canvas(Modifier.size(side * 3, side)) {
-        with(art) { for ((i, color) in intArrayOf(7, 0, 2).withIndex()) drawTile(i * px, 0f, color) }
+        with(art) {
+            drawTile(0f, 0f, 7)
+            drawTile(px, 0f, 0)
+            drawTile(2 * px, 0f, 2)
+        }
     }
 }

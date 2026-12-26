@@ -3,14 +3,23 @@ package dev.dyna.nullblock.data
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.os.Build
 
-class NullBlockDatabase(context: Context, name: String = "nullblock.db") :
-    SQLiteOpenHelper(context.applicationContext, name, null, 1) {
+class NullBlockDatabase(context: Context, name: String = "nullblock.db",
+    cursorFactory: SQLiteDatabase.CursorFactory? = null) :
+    SQLiteOpenHelper(context.applicationContext, name, cursorFactory, 1) {
 
     init { setWriteAheadLoggingEnabled(true) }
 
     override fun onConfigure(db: SQLiteDatabase) {
         db.setForeignKeyConstraintsEnabled(true)
+        // Keep Android's bounded busy timeout and automatic checkpoints. NORMAL
+        // syncs at WAL checkpoints, so abrupt power loss can lose recent commits.
+        if (db.isWriteAheadLoggingEnabled) {
+            val sql = "PRAGMA synchronous = NORMAL"
+            if (Build.VERSION.SDK_INT >= 30) db.execPerConnectionSQL(sql, null)
+            else db.execSQL(sql)
+        }
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -51,8 +60,11 @@ class NullBlockDatabase(context: Context, name: String = "nullblock.db") :
                 rules_version INTEGER NOT NULL
             )
         """.trimIndent())
-        db.execSQL("CREATE INDEX runs_time ON runs(is_completed, started_at_ms)")
-        db.execSQL("CREATE INDEX runs_mode_time ON runs(is_completed, mode, started_at_ms)")
+        // Match both ordering keys in either direction. Only completed rows enter
+        // these covering indexes, so ordinary moves never rewrite them.
+        val history = "started_at_ms,run_id,completion_index,final_score"
+        db.execSQL("CREATE INDEX runs_time ON runs($history) WHERE is_completed=1")
+        db.execSQL("CREATE INDEX runs_mode_time ON runs(mode,$history) WHERE is_completed=1")
         db.execSQL("""
             CREATE TABLE moves (
                 id INTEGER PRIMARY KEY,
@@ -85,7 +97,6 @@ class NullBlockDatabase(context: Context, name: String = "nullblock.db") :
                 UNIQUE(run_id, move_index)
             )
         """.trimIndent())
-        db.execSQL("CREATE INDEX moves_timestamp ON moves(timestamp_ms)")
         db.execSQL("""
             CREATE TABLE saved_sessions (
                 mode TEXT PRIMARY KEY NOT NULL,

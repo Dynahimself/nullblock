@@ -14,7 +14,12 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "1.0.0"
+    }
+    buildTypes.getByName("release") {
+        isMinifyEnabled = true
+        isShrinkResources = true
+        proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
     val credentials = File(System.getProperty("user.home"), ".config/nullblock/keystore.properties")
     val secret = providers.environmentVariable("NULLBLOCK_SIGNING_SECRET").orNull
@@ -64,4 +69,18 @@ dependencies {
     testImplementation("org.json:json:20250517")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.16.1")
+}
+
+if (providers.gradleProperty("composeCompilerReports").orNull.toBoolean()) {
+    composeCompiler {
+        val reports = layout.buildDirectory.dir("compose_compiler")
+        metricsDestination.set(reports)
+    }
+    // The plugin separates module metrics by variant, but otherwise each Kotlin
+    // compilation (including unit tests) overwrites the same class and CSV reports.
+    tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+        val folder = layout.buildDirectory.dir("compose_compiler/$name").get().asFile
+        compilerOptions.freeCompilerArgs.addAll("-P",
+            "plugin:androidx.compose.compiler.plugins.kotlin:reportsDestination=$folder")
+    }
 }

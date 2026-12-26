@@ -6,6 +6,7 @@ import dev.dyna.nullblock.telemetry.MoveAnalyzer
 import java.time.LocalDate
 import java.util.UUID
 
+@androidx.compose.runtime.Immutable
 data class RunInfo(
     val mode: GameMode,
     val seed: Long,
@@ -20,6 +21,8 @@ data class RunInfo(
             require(seed == DailySeed.forDate(dailyDate.year, dailyDate.monthValue, dailyDate.dayOfMonth))
         }
     }
+
+    val seedCode = SeedCode.encode(seed)
 
     companion object {
         fun daily(date: LocalDate) = RunInfo(GameMode.PURE_DAILY,

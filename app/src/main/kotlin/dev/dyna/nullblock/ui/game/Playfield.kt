@@ -65,6 +65,7 @@ fun Playfield(session: GameSession, settings: AppSettings, modifier: Modifier = 
         }
         val art = rememberBlockArt(geometry.cell)
         val inks = remember(geometry) { FxInk(geometry.cell) }
+        val strokes = remember(density) { FieldStrokes(density) }
         val lifted = settings.thumbLift.dp * density
         val layer = Modifier.fillMaxSize().graphicsLayer()
         // Read at event time: a layout change mid-drag must not restart the gesture and drop the piece.
@@ -74,7 +75,8 @@ fun Playfield(session: GameSession, settings: AppSettings, modifier: Modifier = 
         // An interrupted drag is a cancelled drag: tab switch, pause, or a run change. Clearing on the
         // way out is synchronous, so it can never catch a drag that began after the change.
         DisposableEffect(session.active, session.engine) { onDispose { drag.clear() } }
-        LaunchedEffect(session.fx.trigger) { session.fx.run() }
+        val trigger = session.fx.trigger
+        LaunchedEffect(session.fx, trigger) { session.fx.run(trigger) }
 
         Box(Modifier.fillMaxSize().playfieldInput(session, drag, { currentGeometry }, { currentLift }, 6 * density) { from, to ->
             // One-shot: pick up in 120 ms, glide home in 170.
@@ -86,23 +88,24 @@ fun Playfield(session: GameSession, settings: AppSettings, modifier: Modifier = 
         }) {
             Canvas(layer) {
                 session.revision
-                session.engine?.let { board(it.board, art, geometry, density) }
+                session.engine?.let { board(it.board, art, geometry, density, strokes) }
             }
             Canvas(layer) {
                 session.revision
-                session.engine?.let { tray(it, session, drag.slot, art, geometry, density) }
+                session.engine?.let { tray(it, session, drag.slot, art, geometry, density, strokes) }
             }
             Canvas(layer) {
                 session.revision
                 val game = session.engine ?: return@Canvas
-                if (session.targeting == Targeting.PURGE) purgeAim(session, palette, geometry, density)
+                if (session.targeting == Targeting.PURGE) purgeAim(session, palette, geometry, density, strokes)
                 val anchor = drag.anchor
                 val piece = drag.piece
                 if (anchor >= 0 && piece != null && settings.ghostPreview != GhostPreview.OFF) {
-                    ghost(game.board, piece, anchor, settings.ghostPreview, palette, geometry, density)
+                    ghost(game.board, piece, anchor, settings.ghostPreview, palette, geometry, density, strokes)
                 }
             }
             Canvas(layer) {
+                session.fx.trigger
                 val now = session.fx.clockMs
                 if (now >= 0f) drawFx(session.fx, now, art, inks, geometry)
             }
@@ -193,15 +196,23 @@ private fun Modifier.playfieldInput(session: GameSession, drag: DragController, 
     }
 }
 
-private fun DrawScope.board(board: BoardView, art: BlockArt, g: PlayfieldGeometry, density: Float) {
+@Immutable
+internal class FieldStrokes(density: Float) {
+    val well = Stroke(density)
+    val ghost = Stroke(1.75f * density)
+    val highlight = Stroke(2 * density)
+    val purge = Stroke(2.5f * density)
+}
+
+private fun DrawScope.board(board: BoardView, art: BlockArt, g: PlayfieldGeometry, density: Float, strokes: FieldStrokes) {
     val p = art.palette
     val corner = CornerRadius(13 * density)
     drawRoundRect(p.well, Offset(g.wellLeft, g.wellTop), Size(g.well, g.well), corner)
-    drawRoundRect(p.hairline, Offset(g.wellLeft, g.wellTop), Size(g.well, g.well), corner, Stroke(density))
+    drawRoundRect(p.hairline, Offset(g.wellLeft, g.wellTop), Size(g.well, g.well), corner, strokes.well)
     val gap = g.cell * .045f
     val hollow = Size(g.cell - 2 * gap, g.cell - 2 * gap)
     val hollowCorner = CornerRadius(g.cell * .17f)
-    val outline = if (p.patternCues) Stroke(density) else null
+    val outline = if (p.patternCues) strokes.well else null
     for (i in 0..63) {
         val x = g.boardLeft + i % 8 * g.cell
         val y = g.boardTop + i / 8 * g.cell
@@ -215,7 +226,7 @@ private fun DrawScope.board(board: BoardView, art: BlockArt, g: PlayfieldGeometr
 }
 
 private fun DrawScope.tray(game: GameEngine, session: GameSession, airborne: Int, art: BlockArt,
-    g: PlayfieldGeometry, density: Float) {
+    g: PlayfieldGeometry, density: Float, strokes: FieldStrokes) {
     val p = art.palette
     val rotating = session.targeting == Targeting.ROTATE
     // Only a fresh deal animates the tray, so ordinary clears leave this layer alone.
@@ -229,7 +240,7 @@ private fun DrawScope.tray(game: GameEngine, session: GameSession, airborne: Int
         drawRoundRect(p.card, Offset(left, g.trayTop), plate, corner)
         if (turnable) {
             drawRoundRect(p.accent, Offset(left, g.trayTop), plate, corner, alpha = .13f)
-            drawRoundRect(p.accent, Offset(left, g.trayTop), plate, corner, Stroke(2 * density))
+            drawRoundRect(p.accent, Offset(left, g.trayTop), plate, corner, strokes.highlight)
         }
         val piece = game.piece(slot) ?: continue
         if (slot == airborne) continue
@@ -252,21 +263,21 @@ private fun DrawScope.tray(game: GameEngine, session: GameSession, airborne: Int
 }
 
 /** The landing footprint, plus every line that would clear. Prediction is plain bitboard math. */
-private fun DrawScope.ghost(board: BoardView, piece: TrayPiece, anchor: Int, level: GhostPreview, p: Palette,
-    g: PlayfieldGeometry, density: Float) {
+internal fun DrawScope.ghost(board: BoardView, piece: TrayPiece, anchor: Int, level: GhostPreview, p: Palette,
+    g: PlayfieldGeometry, density: Float, strokes: FieldStrokes) {
     val footprint = piece.def.maskAt(anchor)
     val tint = p.blocks[piece.def.colorId.toInt()]
     if (level == GhostPreview.FULL) {
         val lines = BoardBitmask(board.mask.bits or footprint).detectCompletedLines()
         for (n in 0..7) {
-            if (lines.rows and (1 shl n) != 0) lineGlow(g.boardLeft, g.boardTop + n * g.cell, g.board, g.cell, tint, density)
-            if (lines.cols and (1 shl n) != 0) lineGlow(g.boardLeft + n * g.cell, g.boardTop, g.cell, g.board, tint, density)
+            if (lines.rows and (1 shl n) != 0) lineGlow(g.boardLeft, g.boardTop + n * g.cell, g.board, g.cell, tint, density, strokes)
+            if (lines.cols and (1 shl n) != 0) lineGlow(g.boardLeft + n * g.cell, g.boardTop, g.cell, g.board, tint, density, strokes)
         }
     }
     val gap = g.cell * .05f
     val side = Size(g.cell - 2 * gap, g.cell - 2 * gap)
     val corner = CornerRadius(g.cell * .19f)
-    val outline = Stroke(1.75f * density)
+    val outline = strokes.ghost
     for (j in 0 until piece.def.cellCount) {
         val i = anchor + piece.def.offset(j)
         val at = Offset(g.boardLeft + i % 8 * g.cell + gap, g.boardTop + i / 8 * g.cell + gap)
@@ -275,15 +286,15 @@ private fun DrawScope.ghost(board: BoardView, piece: TrayPiece, anchor: Int, lev
     }
 }
 
-private fun DrawScope.lineGlow(x: Float, y: Float, w: Float, h: Float, tint: Color, density: Float) {
+private fun DrawScope.lineGlow(x: Float, y: Float, w: Float, h: Float, tint: Color, density: Float, strokes: FieldStrokes) {
     val bleed = 3 * density
     val corner = CornerRadius(9 * density)
     drawRoundRect(tint, Offset(x - bleed, y - bleed), Size(w + 2 * bleed, h + 2 * bleed), corner, alpha = .22f)
     drawRoundRect(tint, Offset(x, y), Size(w, h), corner, alpha = .34f)
-    drawRoundRect(tint, Offset(x - density, y - density), Size(w + 2 * density, h + 2 * density), corner, Stroke(2 * density))
+    drawRoundRect(tint, Offset(x - density, y - density), Size(w + 2 * density, h + 2 * density), corner, strokes.highlight)
 }
 
-private fun DrawScope.purgeAim(session: GameSession, p: Palette, g: PlayfieldGeometry, density: Float) {
+private fun DrawScope.purgeAim(session: GameSession, p: Palette, g: PlayfieldGeometry, density: Float, strokes: FieldStrokes) {
     val row = session.purgeAxis == Axis.ROW
     val at = session.purgeIndex * g.cell
     val x = g.boardLeft + if (row) 0f else at
@@ -298,10 +309,10 @@ private fun DrawScope.purgeAim(session: GameSession, p: Palette, g: PlayfieldGeo
         CornerRadius(13 * density), alpha = .5f)
     drawRoundRect(p.danger, Offset(x, y), size, CornerRadius(8 * density), alpha = .26f)
     drawRoundRect(p.danger, Offset(x - density, y - density), Size(size.width + 2 * density, size.height + 2 * density),
-        CornerRadius(9 * density), Stroke(2.5f * density))
+        CornerRadius(9 * density), strokes.purge)
 }
 
-private fun DrawScope.floating(drag: DragController, piece: TrayPiece, lifted: Float, art: BlockArt,
+internal fun DrawScope.floating(drag: DragController, piece: TrayPiece, lifted: Float, art: BlockArt,
     g: PlayfieldGeometry, density: Float) {
     val t = drag.lift
     val rest = g.trayCell(piece.def) / art.cell
@@ -326,16 +337,22 @@ private fun DrawScope.floating(drag: DragController, piece: TrayPiece, lifted: F
     with(art) { drawPiece(piece, left, top, scale) }
 }
 
-/** What this drop would do, riding above the lifted piece. Recomposes once per snapped cell. */
+/** Recompose only if the prediction changes, even when the snap target moves. */
 @Composable
 private fun GhostCallout(session: GameSession, drag: DragController, g: PlayfieldGeometry, lifted: Float) {
-    val anchor = drag.anchor
+    val prediction by remember(session, drag) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            val anchor = drag.anchor
+            val piece = drag.piece
+            val game = session.engine
+            session.revision
+            if (anchor < 0 || piece == null || game == null) null
+            else Forecast.of(game, piece, anchor)
+        }
+    }
+    val forecast = prediction ?: return
     val piece = drag.piece ?: return
-    val game = session.engine ?: return
-    if (anchor < 0) return
     val p = LocalPalette.current
-    val forecast = remember(anchor, piece, session.revision) { Forecast.of(game, piece, anchor) }
-    if (forecast.lines == 0) return
     val gap = with(LocalDensity.current) { 10.dp.toPx() }
     Row(
         Modifier.layout { measurable, constraints ->
@@ -358,9 +375,10 @@ private fun GhostCallout(session: GameSession, drag: DragController, g: Playfiel
 internal data class Forecast(val lines: Int, val streak: Int, val perfect: Boolean) {
     companion object {
         /** Conservative in Flux: whole armour survives one hit, and chain reactions are not promised. */
-        fun of(game: GameEngine, piece: TrayPiece, anchor: Int): Forecast {
+        fun of(game: GameEngine, piece: TrayPiece, anchor: Int): Forecast? {
             val filled = game.board.mask.bits or piece.def.maskAt(anchor)
             val lines = BoardBitmask(filled).detectCompletedLines()
+            if (lines.count == 0) return null
             var left = filled and lines.cells.inv()
             var hit = lines.cells
             while (left == 0uL && hit != 0uL) {
@@ -369,7 +387,7 @@ internal data class Forecast(val lines: Int, val streak: Int, val perfect: Boole
                 if (game.board.armorHp(i).toInt() == 2) left = 1uL shl i
             }
             val carried = piece.special == SpecialTileType.ARMOR
-            return Forecast(lines.count, game.comboStreak + 1, lines.count > 0 && left == 0uL && !carried)
+            return Forecast(lines.count, game.comboStreak + 1, left == 0uL && !carried)
         }
     }
 }

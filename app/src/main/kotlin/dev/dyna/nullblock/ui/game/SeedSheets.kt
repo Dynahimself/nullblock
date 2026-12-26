@@ -62,7 +62,7 @@ fun NewRunSheet(session: GameSession, onDismiss: () -> Unit) {
             }, style = Type.body, color = p.subtext, modifier = Modifier.padding(top = 10.dp, bottom = 12.dp)
         )
         if (mode == GameMode.PURE_DAILY) {
-            SeedChip(SeedCode.encode(RunInfo.daily(today).seed), { session.notice = "Seed copied" }, Modifier.fillMaxWidth())
+            SeedChip(RunInfo.daily(today).seedCode, { session.notice = "Seed copied" }, Modifier.fillMaxWidth())
             KeyButton("START ${today.short().uppercase()} DAILY", { launch(RunInfo.daily(today)) },
                 Modifier.fillMaxWidth().padding(top = 12.dp), KeyTone.PRIMARY, height = 52.dp)
         } else {
@@ -114,7 +114,7 @@ fun FairnessSheet(session: GameSession, onNewRun: (() -> Unit)?, onDismiss: () -
                 Text("This run", style = Type.heading, color = p.text, modifier = Modifier.weight(1f))
                 ModeBadge(info.mode, info.dailyDate?.let { " " + it.short() }.orEmpty())
             }
-            SeedChip(SeedCode.encode(info.seed), { session.notice = "Seed copied" }, Modifier.fillMaxWidth())
+            SeedChip(info.seedCode, { session.notice = "Seed copied" }, Modifier.fillMaxWidth())
             if (onNewRun != null) {
                 KeyButton("PLAY ANOTHER SEED", onNewRun, Modifier.fillMaxWidth().padding(top = 10.dp), icon = Glyph.SEED)
             }

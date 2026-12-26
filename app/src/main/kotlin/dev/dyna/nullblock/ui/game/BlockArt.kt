@@ -25,6 +25,7 @@ import dev.dyna.nullblock.engine.PieceDef
 import dev.dyna.nullblock.engine.SpecialTileType
 import dev.dyna.nullblock.engine.TrayPiece
 import dev.dyna.nullblock.ui.theme.LocalBlockStyle
+import dev.dyna.nullblock.ui.theme.LocalGlyphArt
 import dev.dyna.nullblock.ui.theme.LocalPalette
 import dev.dyna.nullblock.ui.theme.Palette
 import kotlin.math.PI
@@ -45,7 +46,7 @@ class BlockArt(val palette: Palette, val style: BlockStyle, val cell: Float) {
     private val hairline = Stroke((b * .035f).coerceAtLeast(1f))
     private val wire = Stroke(b * .065f)
     // Light falling inward from the wire. One size per brush, so its shader is built once.
-    private val auras = palette.blocks.map {
+    private val auras = if (style != BlockStyle.NEON_WIRE) emptyList() else palette.blocks.map {
         Brush.radialGradient(.3f to it.copy(alpha = 0f), .7f to it.copy(alpha = .16f), 1f to it.copy(alpha = .46f),
             center = Offset(gap + b / 2, gap + b / 2), radius = b * .68f)
     }
@@ -269,7 +270,9 @@ fun rememberBlockArt(cell: Float): BlockArt {
 @Composable
 fun PieceGlyph(piece: TrayPiece, side: Dp, modifier: Modifier = Modifier, maxCell: Float = .26f) {
     val px = with(LocalDensity.current) { side.toPx() }
-    val art = rememberBlockArt(minOf(px * maxCell, px / maxOf(piece.def.width, piece.def.height)))
+    val cell = minOf(px * maxCell, px / maxOf(piece.def.width, piece.def.height))
+    val glyphs = LocalGlyphArt.current
+    val art = remember(glyphs, cell) { glyphs?.get(cell) } ?: rememberBlockArt(cell)
     Canvas(modifier.size(side)) {
         with(art) {
             drawPiece(piece, (size.width - piece.def.width * cell) / 2, (size.height - piece.def.height * cell) / 2)

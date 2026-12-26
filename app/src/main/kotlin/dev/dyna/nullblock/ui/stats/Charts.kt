@@ -1,6 +1,5 @@
 package dev.dyna.nullblock.ui.stats
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -9,6 +8,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.CacheDrawScope
+import androidx.compose.ui.draw.DrawResult
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -26,6 +28,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -61,41 +64,49 @@ internal fun niceStep(max: Double, ticks: Int): Double {
 }
 
 /** Plot rectangle with a zero-based linear y axis. Text is ink-coloured, never series-coloured. */
-internal class Plot(val area: Rect, val top: Double) {
+private class Plot(val area: Rect, val top: Double) {
+    class Tick(val y: Float, val label: TextLayoutResult)
+    val grid = mutableListOf<Tick>()
     fun y(value: Double) = area.bottom - (value / top * area.height).toFloat()
 }
 
-internal class ChartInk(val palette: Palette, val measurer: TextMeasurer) {
+private class ChartInk(val palette: Palette, val measurer: TextMeasurer) {
     val axis: TextStyle = Type.tiny.copy(color = palette.subtext)
     val strong: TextStyle = Type.label.copy(color = palette.text)
+    fun text(value: String, style: TextStyle = axis) = measurer.measure(value, style, maxLines = 1, softWrap = false)
 }
 
+// Cache paths and shaped labels until the data, theme or layout changes.
+// Reading the selection in onDrawBehind leaves the cache intact on taps.
 @Composable
-internal fun rememberChartInk(): ChartInk {
+private fun Chart(modifier: Modifier, build: CacheDrawScope.() -> DrawResult) =
+    Spacer(modifier.drawWithCache(build))
+
+@Composable
+private fun rememberChartInk(): ChartInk {
     val palette = LocalPalette.current
-    val measurer = rememberTextMeasurer(48)
+    // Cached draw results already retain the layouts for this chart.
+    val measurer = rememberTextMeasurer(cacheSize = 0)
     return remember(palette, measurer) { ChartInk(palette, measurer) }
 }
 
-internal enum class Align { START, CENTER, END }
+private enum class Align { START, CENTER, END }
 
 /** [y] is the vertical centre. The label is pushed back inside the canvas when it would clip. */
-internal fun DrawScope.label(ink: ChartInk, text: String, x: Float, y: Float, align: Align = Align.CENTER,
-    style: TextStyle = ink.axis) {
-    val laid = ink.measurer.measure(text, style, maxLines = 1, softWrap = false)
+private fun DrawScope.label(ink: ChartInk, laid: TextLayoutResult, x: Float, y: Float, align: Align = Align.CENTER) {
     val left = when (align) {
         Align.START -> x
         Align.CENTER -> x - laid.size.width / 2f
         Align.END -> x - laid.size.width
     }.coerceIn(0f, (size.width - laid.size.width).coerceAtLeast(0f))
     // Callouts mask the gridline they sit on. Axis text never overlaps one.
-    if (style == ink.strong) drawRect(ink.palette.card, Offset(left - 3.dp.toPx(), y - laid.size.height / 2f),
+    if (laid.layoutInput.style == ink.strong) drawRect(ink.palette.card, Offset(left - 3.dp.toPx(), y - laid.size.height / 2f),
         Size(laid.size.width + 6.dp.toPx(), laid.size.height.toFloat()))
     drawText(laid, topLeft = Offset(left, y - laid.size.height / 2f))
 }
 
 /** Hairline grid at round numbers. [unit] is appended to every tick. */
-internal fun DrawScope.plot(ink: ChartInk, max: Double, ticks: Int = 3, gutter: Dp = 34.dp, bottom: Dp = 18.dp,
+private fun CacheDrawScope.plot(ink: ChartInk, max: Double, ticks: Int = 3, gutter: Dp = 34.dp, bottom: Dp = 18.dp,
     head: Dp = 7.dp, unit: String = "", whole: Boolean = false): Plot {
     val step = niceStep(max, ticks).let { if (whole) it.coerceAtLeast(1.0) else it }
     val top = (ceil(max / step) * step).coerceAtLeast(step)
@@ -105,21 +116,33 @@ internal fun DrawScope.plot(ink: ChartInk, max: Double, ticks: Int = 3, gutter: 
     val digits = if (step >= 1) 0 else (1..2).firstOrNull { abs(step * 10.0.pow(it) - round(step * 10.0.pow(it))) < 1e-6 } ?: 3
     var value = 0.0
     while (value <= top + step / 100) {
-        val y = plot.y(value)
-        drawLine(ink.palette.hairline, Offset(area.left, y), Offset(area.right, y), 1.dp.toPx())
-        label(ink, (if (digits == 0 || value == 0.0) compact(value) else decimal(value, digits)) + unit, area.left - 6.dp.toPx(), y, Align.END)
+        val text = (if (digits == 0 || value == 0.0) compact(value) else decimal(value, digits)) + unit
+        plot.grid += Plot.Tick(plot.y(value), ink.text(text))
         value += step
     }
     return plot
 }
 
+private fun DrawScope.grid(ink: ChartInk, plot: Plot) {
+    for (i in plot.grid.indices) {
+        val tick = plot.grid[i]
+        drawLine(ink.palette.hairline, Offset(plot.area.left, tick.y), Offset(plot.area.right, tick.y), 1.dp.toPx())
+        label(ink, tick.label, plot.area.left - 6.dp.toPx(), tick.y, Align.END)
+    }
+}
+
 /** Rounded at the data end, square on the baseline. */
-internal fun DrawScope.column(x: Float, width: Float, top: Float, bottom: Float, color: Color) {
-    if (bottom - top < .5f) return
+private fun CacheDrawScope.column(x: Float, width: Float, top: Float, bottom: Float): Path? {
+    if (bottom - top < .5f) return null
     val r = CornerRadius(minOf(4.dp.toPx(), width / 2, bottom - top))
-    drawPath(Path().apply {
-        addRoundRect(RoundRect(Rect(x, top, x + width, bottom), topLeft = r, topRight = r))
-    }, color)
+    return Path().apply { addRoundRect(RoundRect(Rect(x, top, x + width, bottom), topLeft = r, topRight = r)) }
+}
+
+private fun Path.area(left: Float, right: Float, bottom: Float) = Path().apply {
+    addPath(this@area)
+    lineTo(right, bottom)
+    lineTo(left, bottom)
+    close()
 }
 
 /** Monotone cubic through evenly spaced points: smooth, and never overshoots the data. */
@@ -162,9 +185,10 @@ internal fun LineKey(color: Color) = Box(Modifier.size(width = 14.dp, height = 3
 internal fun ScoreTrend(points: List<ScoreTrendPoint>, picked: Int, onPick: (Int) -> Unit, modifier: Modifier = Modifier) {
     val ink = rememberChartInk()
     val p = ink.palette
+    val selected by rememberUpdatedState(picked)
     val best = remember(points) { points.indices.maxByOrNull { points[it].score } ?: -1 }
     fun xOf(i: Int, left: Float, right: Float) = if (points.size < 2) (left + right) / 2 else left + (right - left) * i / (points.size - 1)
-    Canvas(modifier.fillMaxWidth().semantics {
+    Chart(modifier.fillMaxWidth().semantics {
         contentDescription = "Score by run. Best ${points.getOrNull(best)?.score}, latest average ${points.lastOrNull()?.rollingAvg?.roundToInt()}"
     }.pointerInput(points) {
         detectTapGestures { at ->
@@ -179,27 +203,33 @@ internal fun ScoreTrend(points: List<ScoreTrendPoint>, picked: Int, onPick: (Int
         val right = plot.area.right - 6.dp.toPx()
         val crowded = points.size > 60
         val radius = (if (crowded) 2.5.dp else 3.5.dp).toPx()
-        if (picked in points.indices) {
-            val x = xOf(picked, left, right)
-            drawLine(p.subtext, Offset(x, plot.area.top), Offset(x, plot.area.bottom), 1.dp.toPx())
+        val line = if (points.size > 1) curve(points.size, { xOf(it, left, right) }, { plot.y(points[it].rollingAvg) }) else null
+        val stroke = Stroke(2.25.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val high = if (best >= 0) ink.text("Best ${grouped(points[best].score)}", ink.strong) else null
+        val oldest = ink.text("Oldest")
+        val latest = ink.text("Latest run")
+        onDrawBehind {
+            grid(ink, plot)
+            val current = selected
+            if (current in points.indices) {
+                val x = xOf(current, left, right)
+                drawLine(p.subtext, Offset(x, plot.area.top), Offset(x, plot.area.bottom), 1.dp.toPx())
+            }
+            for (i in points.indices) {
+                val at = Offset(xOf(i, left, right), plot.y(points[i].score.toDouble()))
+                if (i == current) drawCircle(p.text, radius + 2.dp.toPx(), at)
+                drawCircle(p.data, radius, at, alpha = if (i == current) 1f else .55f)
+            }
+            if (line != null) drawPath(line, p.accent, style = stroke)
+            if (high != null) {
+                val at = Offset(xOf(best, left, right), plot.y(points[best].score.toDouble()))
+                drawCircle(p.card, radius + 3.dp.toPx(), at)
+                drawCircle(p.warning, radius + 1.dp.toPx(), at)
+                label(ink, high, at.x, at.y - 13.dp.toPx())
+            }
+            label(ink, oldest, left, size.height - 6.dp.toPx(), Align.START)
+            label(ink, latest, right, size.height - 6.dp.toPx(), Align.END)
         }
-        for (i in points.indices) {
-            val at = Offset(xOf(i, left, right), plot.y(points[i].score.toDouble()))
-            if (i == picked) drawCircle(p.text, radius + 2.dp.toPx(), at)
-            drawCircle(p.data, radius, at, alpha = if (i == picked) 1f else .55f)
-        }
-        if (points.size > 1) {
-            val line = curve(points.size, { xOf(it, left, right) }, { plot.y(points[it].rollingAvg) })
-            drawPath(line, p.accent, style = Stroke(2.25.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-        }
-        if (best >= 0) {
-            val at = Offset(xOf(best, left, right), plot.y(points[best].score.toDouble()))
-            drawCircle(p.card, radius + 3.dp.toPx(), at)
-            drawCircle(p.warning, radius + 1.dp.toPx(), at)
-            label(ink, "Best ${grouped(points[best].score)}", at.x, at.y - 13.dp.toPx(), style = ink.strong)
-        }
-        label(ink, "Oldest", left, size.height - 6.dp.toPx(), Align.START)
-        label(ink, "Latest run", right, size.height - 6.dp.toPx(), Align.END)
     }
 }
 
@@ -209,30 +239,34 @@ internal fun ScoreHistogram(buckets: List<HistogramBucket>, width: Int, median: 
     val ink = rememberChartInk()
     val p = ink.palette
     val count = (buckets.last().upperExclusive / width).toInt()
-    val counts = remember(buckets) { LongArray(count).also { for (b in buckets) it[(b.lower / width).toInt()] = b.count } }
+    val counts = remember(buckets, width) { LongArray(count).also { for (b in buckets) it[(b.lower / width).toInt()] = b.count } }
     val mode = counts.indices.maxBy { counts[it] }
-    Canvas(modifier.fillMaxWidth().semantics {
+    Chart(modifier.fillMaxWidth().semantics {
         contentDescription = "Score distribution. Median ${median.roundToInt()}"
     }) {
         val plot = plot(ink, counts.max().toDouble(), ticks = 2, head = 19.dp, whole = true)
         val band = plot.area.width / count
         val bar = minOf(24.dp.toPx(), band - 2.dp.toPx())
-        for (i in counts.indices) {
-            val top = plot.y(counts[i].toDouble())
-            column(plot.area.left + band * i + (band - bar) / 2, bar, top, plot.area.bottom, p.data)
+        val paths = Array(count) { i ->
+            column(plot.area.left + band * i + (band - bar) / 2, bar, plot.y(counts[i].toDouble()), plot.area.bottom)
         }
         val stride = ceil(count / 5.0).toInt().coerceAtLeast(1)
-        for (i in 0..count step stride) {
-            label(ink, compact(i.toDouble() * width), plot.area.left + band * i, size.height - 6.dp.toPx())
-        }
+        val labels = Array(count / stride + 1) { ink.text(compact(it.toDouble() * stride * width)) }
         val x = plot.area.left + (median / width * band).toFloat()
-        drawLine(p.subtext, Offset(x, plot.area.top - 5.dp.toPx()), Offset(x, plot.area.bottom), 1.5.dp.toPx(),
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx())))
-        label(ink, "Median ${grouped(median)}", x, 6.dp.toPx(), style = ink.strong)
-        // The tallest bar names its count unless the median label already owns that spot.
+        val dash = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))
+        val middle = ink.text("Median ${grouped(median)}", ink.strong)
         val peak = plot.area.left + band * (mode + .5f)
-        if (kotlin.math.abs(peak - x) > 58.dp.toPx()) {
-            label(ink, "${counts[mode]} runs", peak, plot.y(counts[mode].toDouble()) - 8.dp.toPx(), style = ink.strong)
+        val tallest = if (abs(peak - x) > 58.dp.toPx()) ink.text("${counts[mode]} runs", ink.strong) else null
+        onDrawBehind {
+            grid(ink, plot)
+            for (path in paths) if (path != null) drawPath(path, p.data)
+            for (i in labels.indices) {
+                label(ink, labels[i], plot.area.left + band * (i * stride), size.height - 6.dp.toPx())
+            }
+            drawLine(p.subtext, Offset(x, plot.area.top - 5.dp.toPx()), Offset(x, plot.area.bottom), 1.5.dp.toPx(),
+                pathEffect = dash)
+            label(ink, middle, x, 6.dp.toPx())
+            if (tallest != null) label(ink, tallest, peak, plot.y(counts[mode].toDouble()) - 8.dp.toPx())
         }
     }
 }
@@ -242,9 +276,10 @@ internal fun ScoreHistogram(buckets: List<HistogramBucket>, width: Int, median: 
 internal fun Heatmap(cells: IntArray, selected: Int, onSelect: (Int) -> Unit, side: Dp, modifier: Modifier = Modifier) {
     val ink = rememberChartInk()
     val p = ink.palette
+    val active by rememberUpdatedState(selected)
     val low = cells.min()
     val high = cells.max()
-    Canvas(modifier.size(side).semantics { contentDescription = "Placement heatmap, busiest cell $high blocks" }
+    Chart(modifier.size(side).semantics { contentDescription = "Placement heatmap, busiest cell $high blocks" }
         .pointerInput(Unit) {
             detectTapGestures { at ->
                 val cell = size.width / 8f
@@ -253,16 +288,21 @@ internal fun Heatmap(cells: IntArray, selected: Int, onSelect: (Int) -> Unit, si
         }) {
         val cell = size.width / 8
         val gap = 1.dp.toPx()
-        for (i in 0..63) {
-            val fill = heat(p, cells[i], low, high)
-            val at = Offset(i % 8 * cell + gap, i / 8 * cell + gap)
-            drawRoundRect(fill, at, Size(cell - 2 * gap, cell - 2 * gap), CornerRadius(5.dp.toPx()))
-            label(ink, compactCount(cells[i]), (i % 8 + .5f) * cell, (i / 8 + .5f) * cell,
-                style = Type.tiny.copy(color = if (fill.luminance() > .15f) p.ink else p.text))
-        }
-        if (selected in 0..63) {
-            drawRoundRect(p.text, Offset(selected % 8 * cell, selected / 8 * cell), Size(cell, cell),
-                CornerRadius(6.dp.toPx()), Stroke(2.dp.toPx()))
+        val fills = Array(64) { heat(p, cells[it], low, high) }
+        val dark = Type.tiny.copy(color = p.ink)
+        val light = Type.tiny.copy(color = p.text)
+        val labels = Array(64) { ink.text(compactCount(cells[it]), if (fills[it].luminance() > .15f) dark else light) }
+        val outline = Stroke(2.dp.toPx())
+        onDrawBehind {
+            for (i in 0..63) {
+                val at = Offset(i % 8 * cell + gap, i / 8 * cell + gap)
+                drawRoundRect(fills[i], at, Size(cell - 2 * gap, cell - 2 * gap), CornerRadius(5.dp.toPx()))
+                label(ink, labels[i], (i % 8 + .5f) * cell, (i / 8 + .5f) * cell)
+            }
+            if (active in 0..63) {
+                drawRoundRect(p.text, Offset(active % 8 * cell, active / 8 * cell), Size(cell, cell),
+                    CornerRadius(6.dp.toPx()), outline)
+            }
         }
     }
 }
@@ -295,19 +335,27 @@ internal fun HeatLegend(low: Int, high: Int) {
 internal fun ClearBars(counts: IntArray, prefix: String, ceiling: Int, color: Color, modifier: Modifier = Modifier) {
     val ink = rememberChartInk()
     val top = counts.indices.maxBy { counts[it] }
-    Canvas(modifier.fillMaxWidth().semantics {
+    Chart(modifier.fillMaxWidth().semantics {
         contentDescription = counts.withIndex().joinToString(prefix = "Clears: ") { "$prefix${it.index + 1} ${it.value}" }
     }) {
         val base = size.height - 16.dp.toPx()
         val head = 15.dp.toPx()
         val band = size.width / 8
         val bar = minOf(14.dp.toPx(), band - 3.dp.toPx())
-        drawLine(ink.palette.hairline, Offset(0f, base), Offset(size.width, base), 1.dp.toPx())
-        for (i in 0..7) {
+        val paths = Array(8) { i ->
             val y = base - (base - head) * counts[i] / ceiling.coerceAtLeast(1)
-            column(band * i + (band - bar) / 2, bar, y, base, color)
-            label(ink, "$prefix${i + 1}", band * (i + .5f), size.height - 6.dp.toPx())
-            if (i == top && counts[i] > 0) label(ink, "${counts[i]}", band * (i + .5f), y - 8.dp.toPx(), style = ink.strong)
+            column(band * i + (band - bar) / 2, bar, y, base)
+        }
+        val labels = Array(8) { ink.text("$prefix${it + 1}") }
+        val high = if (counts[top] > 0) ink.text("${counts[top]}", ink.strong) else null
+        val peak = base - (base - head) * counts[top] / ceiling.coerceAtLeast(1)
+        onDrawBehind {
+            drawLine(ink.palette.hairline, Offset(0f, base), Offset(size.width, base), 1.dp.toPx())
+            for (i in 0..7) {
+                paths[i]?.let { drawPath(it, color) }
+                label(ink, labels[i], band * (i + .5f), size.height - 6.dp.toPx())
+                if (i == top && high != null) label(ink, high, band * (i + .5f), peak - 8.dp.toPx())
+            }
         }
     }
 }
@@ -318,7 +366,7 @@ internal fun BinLine(values: List<Double>, bins: List<String>, unit: String, dig
     val ink = rememberChartInk()
     val p = ink.palette
     val peak = values.indices.maxBy { values[it] }
-    Canvas(modifier.fillMaxWidth().semantics {
+    Chart(modifier.fillMaxWidth().semantics {
         contentDescription = "Peaks at ${decimal(values[peak], digits)}$unit in moves ${bins[peak]}"
     }) {
         val plot = plot(ink, values.max(), ticks = 2, unit = unit, head = 16.dp, gutter = 30.dp)
@@ -326,25 +374,26 @@ internal fun BinLine(values: List<Double>, bins: List<String>, unit: String, dig
         val right = plot.area.right - 8.dp.toPx()
         fun x(i: Int) = if (values.size == 1) (left + right) / 2 else left + (right - left) * i / (values.size - 1)
         val line = curve(values.size, ::x) { plot.y(values[it]) }
-        if (values.size > 1) {
-            drawPath(Path().apply {
-                addPath(line)
-                lineTo(x(values.lastIndex), plot.area.bottom)
-                lineTo(x(0), plot.area.bottom)
-                close()
-            }, color, alpha = .1f)
-            drawPath(line, color, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-        }
-        // Dots only while they have room to be separate. The peak always gets one.
+        val area = if (values.size > 1) line.area(x(0), x(values.lastIndex), plot.area.bottom) else null
+        val stroke = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
         val dots = values.size == 1 || x(1) - x(0) >= 11.dp.toPx()
-        for (i in values.indices) {
-            if (!dots && i != peak) continue
-            drawCircle(p.card, 5.dp.toPx(), Offset(x(i), plot.y(values[i])))
-            drawCircle(color, 3.25.dp.toPx(), Offset(x(i), plot.y(values[i])))
-        }
-        label(ink, decimal(values[peak], digits) + unit, x(peak), plot.y(values[peak]) - 11.dp.toPx(), style = ink.strong)
+        val high = ink.text(decimal(values[peak], digits) + unit, ink.strong)
         val stride = ceil(bins.size * 46.dp.toPx() / plot.area.width).toInt().coerceAtLeast(1)
-        for (i in bins.indices step stride) label(ink, bins[i], x(i), size.height - 6.dp.toPx())
+        val labels = Array(bins.lastIndex / stride + 1) { ink.text(bins[it * stride]) }
+        onDrawBehind {
+            grid(ink, plot)
+            if (area != null) {
+                drawPath(area, color, alpha = .1f)
+                drawPath(line, color, style = stroke)
+            }
+            for (i in values.indices) {
+                if (!dots && i != peak) continue
+                drawCircle(p.card, 5.dp.toPx(), Offset(x(i), plot.y(values[i])))
+                drawCircle(color, 3.25.dp.toPx(), Offset(x(i), plot.y(values[i])))
+            }
+            label(ink, high, x(peak), plot.y(values[peak]) - 11.dp.toPx())
+            for (i in labels.indices) label(ink, labels[i], x(i * stride), size.height - 6.dp.toPx())
+        }
     }
 }
 
@@ -353,8 +402,9 @@ internal fun BinLine(values: List<Double>, bins: List<String>, unit: String, dig
 internal fun HourMatrix(hours: List<HourOfDayStats>, picked: Int, onPick: (Int) -> Unit, modifier: Modifier = Modifier) {
     val ink = rememberChartInk()
     val p = ink.palette
+    val selected by rememberUpdatedState(picked)
     val busiest = hours.maxOf { it.moves }.coerceAtLeast(1)
-    Canvas(modifier.fillMaxWidth().semantics { contentDescription = "Average score and move volume for each hour of the day" }
+    Chart(modifier.fillMaxWidth().semantics { contentDescription = "Average score and move volume for each hour of the day" }
         .pointerInput(hours) {
             detectTapGestures { at ->
                 val left = 34.dp.toPx()
@@ -364,20 +414,33 @@ internal fun HourMatrix(hours: List<HourOfDayStats>, picked: Int, onPick: (Int) 
         val plot = plot(ink, hours.maxOf { it.avgScore }, bottom = 40.dp, head = 8.dp)
         val band = plot.area.width / 24
         val gap = 1.dp.toPx()
-        for (h in hours) {
-            val x = plot.area.left + band * h.hour
-            val on = h.hour == picked
-            if (on) drawRect(p.text, Offset(x, plot.area.top), Size(band, plot.area.height), alpha = .08f)
-            column(x + gap, band - 2 * gap, plot.y(h.avgScore), plot.area.bottom, if (on) p.accent else p.data)
-            val y = plot.area.bottom + 6.dp.toPx()
-            val fill = if (h.moves == 0L) p.surface else lerp(lerp(p.surface, p.data, .18f), p.data, h.moves.toFloat() / busiest)
-            drawRoundRect(fill, Offset(x + gap, y), Size(band - 2 * gap, 11.dp.toPx()), CornerRadius(2.5.dp.toPx()))
-            if (on) drawRoundRect(p.text, Offset(x, y - gap), Size(band, 11.dp.toPx() + 2 * gap), CornerRadius(3.dp.toPx()),
-                Stroke(1.5.dp.toPx()))
+        val bars = Array(24) { i ->
+            column(plot.area.left + band * i + gap, band - 2 * gap, plot.y(hours[i].avgScore), plot.area.bottom)
         }
-        label(ink, "Moves", plot.area.left - 6.dp.toPx(), plot.area.bottom + 11.5.dp.toPx(), Align.END)
-        for (h in 0..23 step 6) label(ink, "%02dh".format(h), plot.area.left + band * (h + .5f), size.height - 6.dp.toPx())
-        label(ink, "23h", plot.area.left + band * 23.5f, size.height - 6.dp.toPx())
+        val fills = Array(24) { i ->
+            val moves = hours[i].moves
+            if (moves == 0L) p.surface else lerp(lerp(p.surface, p.data, .18f), p.data, moves.toFloat() / busiest)
+        }
+        val outline = Stroke(1.5.dp.toPx())
+        val moves = ink.text("Moves")
+        val labels = Array(4) { ink.text("%02dh".format(it * 6)) }
+        val last = ink.text("23h")
+        onDrawBehind {
+            grid(ink, plot)
+            for (i in hours.indices) {
+                val x = plot.area.left + band * i
+                val on = i == selected
+                if (on) drawRect(p.text, Offset(x, plot.area.top), Size(band, plot.area.height), alpha = .08f)
+                bars[i]?.let { drawPath(it, if (on) p.accent else p.data) }
+                val y = plot.area.bottom + 6.dp.toPx()
+                drawRoundRect(fills[i], Offset(x + gap, y), Size(band - 2 * gap, 11.dp.toPx()), CornerRadius(2.5.dp.toPx()))
+                if (on) drawRoundRect(p.text, Offset(x, y - gap), Size(band, 11.dp.toPx() + 2 * gap),
+                    CornerRadius(3.dp.toPx()), outline)
+            }
+            label(ink, moves, plot.area.left - 6.dp.toPx(), plot.area.bottom + 11.5.dp.toPx(), Align.END)
+            for (i in labels.indices) label(ink, labels[i], plot.area.left + band * (i * 6 + .5f), size.height - 6.dp.toPx())
+            label(ink, last, plot.area.left + band * 23.5f, size.height - 6.dp.toPx())
+        }
     }
 }
 
@@ -387,7 +450,8 @@ internal fun MoveSeries(values: List<Double>, unit: String, color: Color, bars: 
     modifier: Modifier = Modifier, ceiling: Double? = null, axis: Boolean = true, marks: List<Int> = emptyList()) {
     val ink = rememberChartInk()
     val p = ink.palette
-    Canvas(modifier.fillMaxWidth().pointerInput(values) {
+    val selected by rememberUpdatedState(picked)
+    Chart(modifier.fillMaxWidth().pointerInput(values) {
         detectTapGestures { at ->
             val left = 34.dp.toPx()
             onPick(((at.x - left) / (size.width - 2.dp.toPx() - left) * values.size).toInt().coerceIn(0, values.lastIndex))
@@ -396,29 +460,32 @@ internal fun MoveSeries(values: List<Double>, unit: String, color: Color, bars: 
         val plot = plot(ink, ceiling ?: values.max(), ticks = 2, unit = unit, bottom = if (axis) 18.dp else 6.dp)
         val band = plot.area.width / values.size
         fun x(i: Int) = plot.area.left + band * (i + .5f)
-        if (picked in values.indices) drawRect(p.text, Offset(x(picked) - band.coerceAtLeast(2.dp.toPx()) / 2, plot.area.top),
-            Size(band.coerceAtLeast(2.dp.toPx()), plot.area.height), alpha = .2f)
-        if (bars) {
-            val gap = if (band > 4.dp.toPx()) 1.dp.toPx() else 0f
-            val width = minOf(12.dp.toPx(), band - gap).coerceAtLeast(1f)
-            for (i in values.indices) column(x(i) - width / 2, width, plot.y(values[i]), plot.area.bottom, color)
-        } else {
-            val line = curve(values.size, ::x) { plot.y(values[it]) }
-            if (values.size > 1) {
-                drawPath(Path().apply {
-                    addPath(line)
-                    lineTo(x(values.lastIndex), plot.area.bottom)
-                    lineTo(x(0), plot.area.bottom)
-                    close()
-                }, color, alpha = .1f)
-                drawPath(line, color, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-            }
-            if (values.size == 1) drawCircle(color, 4.dp.toPx(), Offset(x(0), plot.y(values[0])))
+        val gap = if (band > 4.dp.toPx()) 1.dp.toPx() else 0f
+        val width = minOf(12.dp.toPx(), band - gap).coerceAtLeast(1f)
+        val columns = if (!bars) null else Array(values.size) {
+            column(x(it) - width / 2, width, plot.y(values[it]), plot.area.bottom)
         }
-        for (i in marks) drawCircle(p.accent, 2.dp.toPx(), Offset(x(i), plot.area.top + 2.dp.toPx()))
-        if (axis) {
-            label(ink, "Move 1", plot.area.left, size.height - 6.dp.toPx(), Align.START)
-            label(ink, "${values.size}", plot.area.right, size.height - 6.dp.toPx(), Align.END)
+        val line = if (bars || values.size == 1) null else curve(values.size, ::x) { plot.y(values[it]) }
+        val area = line?.area(x(0), x(values.lastIndex), plot.area.bottom)
+        val stroke = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val first = if (axis) ink.text("Move 1") else null
+        val last = if (axis) ink.text("${values.size}") else null
+        onDrawBehind {
+            grid(ink, plot)
+            val highlight = band.coerceAtLeast(2.dp.toPx())
+            if (selected in values.indices) drawRect(p.text, Offset(x(selected) - highlight / 2, plot.area.top),
+                Size(highlight, plot.area.height), alpha = .2f)
+            if (columns != null) {
+                for (path in columns) if (path != null) drawPath(path, color)
+            } else if (line != null && area != null) {
+                drawPath(area, color, alpha = .1f)
+                drawPath(line, color, style = stroke)
+            } else drawCircle(color, 4.dp.toPx(), Offset(x(0), plot.y(values[0])))
+            for (i in marks.indices) drawCircle(p.accent, 2.dp.toPx(), Offset(x(marks[i]), plot.area.top + 2.dp.toPx()))
+            if (first != null && last != null) {
+                label(ink, first, plot.area.left, size.height - 6.dp.toPx(), Align.START)
+                label(ink, last, plot.area.right, size.height - 6.dp.toPx(), Align.END)
+            }
         }
     }
 }

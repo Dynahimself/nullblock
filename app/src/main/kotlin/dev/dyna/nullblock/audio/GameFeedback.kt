@@ -4,9 +4,11 @@ package dev.dyna.nullblock.audio
 interface GameFeedback {
     fun play(sfx: Sfx)
     fun play(haptic: Haptic)
+    fun preview(sfx: Sfx) = play(sfx)
 }
 
 class DeviceFeedback(private val sound: SoundEngine, private val haptics: HapticEngine) : GameFeedback {
+    override fun preview(sfx: Sfx) = sound.preview(sfx)
     override fun play(sfx: Sfx) = sound.play(sfx)
     override fun play(haptic: Haptic) = haptics.play(haptic)
 }
