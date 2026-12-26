@@ -76,6 +76,10 @@ for task in "$@"; do
                 /Class descriptor.*Ldev\/dyna\/nullblock\/MainActivity;/ { activity = 1; print }
                 /Class descriptor.*Ldev\/dyna\/nullblock\/NullBlockApp;/ { app = 1; print }
                 END { exit !(activity && app) }'
+            apk_entries="$(unzip -l "$apk")"
+            for abi in arm64-v8a x86_64 x86; do
+                grep -q "lib/$abi/" <<<"$apk_entries" || { echo "Missing ABI $abi in $apk" >&2; exit 1; }
+            done
             stat -c 'Signed APK: %s bytes' "$apk"
             ;;
     esac
