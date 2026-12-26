@@ -23,10 +23,9 @@ private enum class PieceSort { KILLERS, CLEARS, MISSED, THINK, DRAWS }
 
 @Composable
 internal fun PiecesView(queries: LabQueries) {
-    val filter = queries.filter
     val query = rememberQuery(queries) { queries.pieces() }
-    val pieces = query.value ?: return if (query.failed) EmptyLab(filter, true) else Unit
-    if (pieces.all { it.draws == 0L }) return EmptyLab(filter)
+    val pieces = query.value ?: return if (query.failed) EmptyLab(queries.filter.narrow, true) else Unit
+    if (pieces.all { it.draws == 0L }) return EmptyLab(queries.filter.narrow)
     val p = LocalPalette.current
     var sort by remember { mutableStateOf(PieceSort.KILLERS) }
     val sorted = remember(pieces, sort) {
@@ -55,7 +54,7 @@ internal fun PiecesView(queries: LabQueries) {
                         Text(pieceLabel(piece.pieceId), style = Type.label, color = p.subtext, maxLines = 1,
                             overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
                         Text(if (piece.killerCount == 1L) "1 kill" else "${piece.killerCount} kills", style = Type.stat, color = p.text)
-                        Text(percent(piece.killerCount * 100.0 / deaths) + " of runs", style = Type.tiny, color = p.subtext)
+                        Text(percent(piece.killerCount * 100.0 / deaths) + " of losses", style = Type.tiny, color = p.subtext)
                     }
                 }
                 repeat(3 - nemeses.size) { Spacer(Modifier.weight(1f)) }

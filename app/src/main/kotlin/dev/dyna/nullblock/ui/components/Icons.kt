@@ -23,7 +23,8 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /** Drawn on a 24-unit grid with one stroke weight, so the set reads as one hand. */
-enum class Glyph { PLAY, TELEMETRY, SETTINGS, SEED, RESTART, ROTATE, REROLL, PURGE, BACK, CLOSE, COPY, EXPORT, CHEVRON }
+enum class Glyph { PLAY, TELEMETRY, SETTINGS, SEED, RESTART, ROTATE, REROLL, PURGE, BACK, CLOSE, COPY, EXPORT, CHEVRON,
+    BLOCK, CRYSTAL, SHATTER, TRANSMUTE }
 
 @Composable
 fun GlyphIcon(glyph: Glyph, tint: Color, modifier: Modifier = Modifier, side: Dp = 22.dp) {
@@ -103,6 +104,19 @@ private fun CacheDrawScope.glyph(glyph: Glyph, tint: Color): DrawResult {
             drawLine(tint, Offset(12 * u, 18.5f * u), Offset(12 * u, 21.5f * u), 2 * u, StrokeCap.Round)
             drawLine(tint, Offset(7f * u, 12 * u), Offset(17f * u, 12 * u), 2 * u, StrokeCap.Round)
         }
+        // The two games: a stepped tile, and a cut stone.
+        Glyph.BLOCK -> onDrawBehind {
+            box(3.5f, 3.5f, 7.8f, 7.8f, 1.8f)
+            box(3.5f, 12.7f, 7.8f, 7.8f, 1.8f)
+            box(12.7f, 12.7f, 7.8f, 7.8f, 1.8f)
+        }
+        Glyph.CRYSTAL -> paths(path(7f, 4f, 17f, 4f, 21.5f, 9.5f, 12f, 20.5f, 2.5f, 9.5f, 7f, 4f),
+            path(2.5f, 9.5f, 21.5f, 9.5f), path(8.6f, 9.5f, 12f, 20f, 15.4f, 9.5f))
+        Glyph.SHATTER -> paths(path(12f, 9f, 15f, 12f, 12f, 15f, 9f, 12f, 12f, 9f), path(12f, 2.5f, 12f, 5f),
+            path(12f, 19f, 12f, 21.5f), path(2.5f, 12f, 5f, 12f), path(19f, 12f, 21.5f, 12f), path(5.3f, 5.3f, 7f, 7f),
+            path(17f, 17f, 18.7f, 18.7f), path(18.7f, 5.3f, 17f, 7f), path(7f, 17f, 5.3f, 18.7f))
+        Glyph.TRANSMUTE -> paths(path(12f, 3f, 14.2f, 9.8f, 21f, 12f, 14.2f, 14.2f, 12f, 21f, 9.8f, 14.2f, 3f, 12f,
+            9.8f, 9.8f, 12f, 3f))
         Glyph.BACK -> paths(path(14.5f, 5f, 7.5f, 12f, 14.5f, 19f))
         Glyph.CHEVRON -> paths(path(9.5f, 6f, 15.5f, 12f, 9.5f, 18f))
         Glyph.CLOSE -> paths(path(6f, 6f, 18f, 18f), path(18f, 6f, 6f, 18f))

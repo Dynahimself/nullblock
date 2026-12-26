@@ -30,7 +30,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -49,7 +48,8 @@ import dev.dyna.nullblock.ui.theme.Type
 @Composable
 fun <T> Segmented(
     options: List<T>, selected: T, onSelect: (T) -> Unit, modifier: Modifier = Modifier, height: Dp = 40.dp,
-    strong: Boolean = false, style: TextStyle = Type.key, fitted: Boolean = false, label: (T) -> String
+    strong: Boolean = false, style: TextStyle = Type.key, fitted: Boolean = false, icon: ((T) -> Glyph)? = null,
+    label: (T) -> String
 ) {
     val p = LocalPalette.current
     Row(
@@ -66,8 +66,11 @@ fun <T> Segmented(
                     .selectable(on, role = Role.RadioButton) { onSelect(option) },
                 contentAlignment = Alignment.Center
             ) {
-                Text(label(option), style = style, maxLines = 1, softWrap = false,
-                    color = if (!on) p.subtext else if (strong) p.ink else p.text)
+                val ink = if (!on) p.subtext else if (strong) p.ink else p.text
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (icon != null) GlyphIcon(icon(option), if (on && !strong) p.accent else ink, side = 15.dp)
+                    Text(label(option), style = style, maxLines = 1, softWrap = false, color = ink)
+                }
             }
         }
     }
@@ -94,7 +97,7 @@ fun KeyButton(
         else -> p.surface
     }
     val filled = enabled && (tint != null || tone != KeyTone.NEUTRAL)
-    val lipTone = if (enabled) lerp(face, Color.Black, .45f) else Color.Transparent
+    val lipTone = if (enabled) p.lip(face) else Color.Transparent
     val ink = if (!enabled) p.faint else if (filled) p.ink else p.text
     val sink = if (pressed && enabled) 3.dp else 0.dp
     Row(
@@ -124,6 +127,28 @@ fun IconKey(glyph: Glyph, label: String, onClick: () -> Unit, modifier: Modifier
             .clickable(role = Role.Button, onClick = onClick).semantics { contentDescription = label },
         contentAlignment = Alignment.Center
     ) { GlyphIcon(glyph, p.text, side = 20.dp) }
+}
+
+/** A small action inside a bar. The touch area is grown past the drawn pill. */
+@Composable
+internal fun SmallPill(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, fill: Color? = null) {
+    val p = LocalPalette.current
+    Box(modifier.height(28.dp).clip(RoundedCornerShape(8.dp)).background(fill ?: p.crust)
+        .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 11.dp), contentAlignment = Alignment.Center) {
+        Text(text, style = Type.key, color = if (fill == null) p.text else p.ink, maxLines = 1, softWrap = false)
+    }
+}
+
+/** One fixed-height line of state with an action at its end. */
+@Composable
+internal fun StatusLine(text: String, fill: Color, ink: Color, modifier: Modifier = Modifier, height: Dp = 32.dp,
+    action: @Composable RowScope.() -> Unit) {
+    Row(modifier.fillMaxWidth().height(height).background(fill, RoundedCornerShape(10.dp)).padding(start = 11.dp, end = 4.dp),
+        Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+        Text(text, style = Type.key, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f))
+        action()
+    }
 }
 
 @Composable
@@ -186,7 +211,7 @@ fun Sheet(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope
     val entrance = rememberEntrance(Unit)
     BackHandler(onBack = onDismiss)
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-        Box(Modifier.fillMaxSize().graphicsLayer { alpha = entrance.value }.background(Color.Black.copy(alpha = .62f))
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = entrance.value }.background(p.scrim)
             .clickable(remember { MutableInteractionSource() }, null, onClickLabel = "Close", onClick = onDismiss))
         Column(
             Modifier.fillMaxWidth().statusBarsPadding().padding(top = 24.dp).graphicsLayer {
@@ -216,7 +241,7 @@ fun DecisionDialog(title: String, body: String, confirm: String, onConfirm: () -
     val p = LocalPalette.current
     val entrance = rememberEntrance(title, durationMs = 140)
     BackHandler(onBack = onDismiss)
-    Box(Modifier.fillMaxSize().graphicsLayer { alpha = entrance.value }.background(Color.Black.copy(alpha = .66f)),
+    Box(Modifier.fillMaxSize().graphicsLayer { alpha = entrance.value }.background(p.scrim),
         contentAlignment = Alignment.Center) {
         // A clickable parent would try to merge the dialog's unmergeable pane title.
         Box(Modifier.matchParentSize().clickable(remember { MutableInteractionSource() }, null,

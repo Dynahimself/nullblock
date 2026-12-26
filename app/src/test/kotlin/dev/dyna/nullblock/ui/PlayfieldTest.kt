@@ -2,22 +2,40 @@ package dev.dyna.nullblock.ui
 
 import android.view.MotionEvent
 import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.DrawStyle
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import dev.dyna.nullblock.AppGraph
 import dev.dyna.nullblock.audio.Sfx
+import dev.dyna.nullblock.data.AppTheme
+import dev.dyna.nullblock.data.BlockStyle
 import dev.dyna.nullblock.data.FxIntensity
+import dev.dyna.nullblock.data.LiveHudMode
 import dev.dyna.nullblock.data.ThumbLift
 import dev.dyna.nullblock.data.TrayLayout
 import dev.dyna.nullblock.engine.*
 import dev.dyna.nullblock.flux.FxEvent
 import dev.dyna.nullblock.ui.game.*
+import dev.dyna.nullblock.ui.theme.palette
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.SQLiteMode
@@ -241,5 +259,220 @@ class PlayfieldTest : GraphTest() {
             assertEquals(where, -1, g.cellAt(g.boardLeft - 9, g.boardTop))
         }
         assertEquals(listOf(44f, 72f, 104f), listOf(ThumbLift.LOW, ThumbLift.MEDIUM, ThumbLift.HIGH).map { it.dp })
+    }
+
+    /**
+     * Every mode, tray, thumb lift and HUD on a 360 by 800 dp phone, with real touches: letting go over
+     * the tray puts the piece back, and the bottom and top rows are both a plain drag away.
+     */
+    private fun everySetupCancelsOverTheTray(statusDp: Int, navDp: Int) {
+        val graph = testGraph("matrix$statusDp", feedback)
+        graph.session.setResumed(true)
+        graph.session.start()
+        onPhone({ NullBlockRoot(graph) }, statusDp, navDp) {
+            pumpUntil("the board") { graph.session.engine != null && !graph.session.busy }
+            var setups = 0
+            for (mode in GameMode.entries) for (layout in TrayLayout.entries) for (hud in LiveHudMode.entries) for (lift in ThumbLift.entries) {
+                graph.settings.update { it.copy(trayLayout = layout, thumbLift = lift, liveHud = hud) }
+                graph.session.replay(if (mode == GameMode.PURE_DAILY) RunInfo.daily(java.time.LocalDate.now()) else RunInfo(mode, 21))
+                pumpUntil("$mode") { !graph.session.busy }
+                idle(32)
+                val game = graph.session.engine!!
+                assertEquals(mode, game.info.mode)
+                val f = field(layout, lift)
+                val where = "$mode $layout $hud $lift, $statusDp + $navDp dp bars"
+                val def = game.piece(0)!!.def
+                val bottom = (8 - def.height) * 8 + 2
+                for ((name, y) in listOf("centre" to f.slotY, "centre + 40" to f.slotY + 40, "bottom" to f.trayBottom)) {
+                    // Straight after arming, then after a visit to the bottom row and back.
+                    drag(f.slotX(0), f.slotY, f.slotX(0) + 30, y, 2)
+                    touch(MotionEvent.ACTION_UP, f.slotX(0) + 30, y)
+                    assertEquals("$where: let go at the $name", 0, game.moves)
+                    drag(f.slotX(0), f.slotY, f.fingerX(def, bottom), f.fingerY(def, bottom), 3)
+                    for (x in listOf(f.fingerX(def, bottom), f.slotX(0))) touch(MotionEvent.ACTION_MOVE, x, y)
+                    touch(MotionEvent.ACTION_UP, f.slotX(0), y)
+                    assertEquals("$where: back from the board to the $name", 0, game.moves)
+                }
+                val fingerY = f.fingerY(def, bottom)
+                assertTrue("$where: the bottom row needs a finger at $fingerY, the slot is at ${f.slotY}", fingerY < f.slotY - 45)
+                // A fifth of a cell off on purpose: nobody is exact.
+                drag(f.slotX(0), f.slotY, f.fingerX(def, bottom) + f.g.cell * .2f, fingerY - f.g.cell * .1f, 4)
+                touch(MotionEvent.ACTION_UP, f.fingerX(def, bottom) + f.g.cell * .2f, fingerY - f.g.cell * .1f)
+                assertEquals("$where: the bottom row", 1, game.moves)
+                assertEquals(where, def.maskAt(bottom), game.board.mask.bits)
+                val other = game.piece(1)!!.def
+                val top = 8 - other.width
+                assertTrue(where, game.board.canPlace(other, 0, top))
+                drag(f.slotX(1), f.slotY, f.fingerX(other, top), f.fingerY(other, top), 4)
+                touch(MotionEvent.ACTION_UP, f.fingerX(other, top), f.fingerY(other, top))
+                assertEquals("$where: the top row", 2, game.moves)
+                assertEquals(where, def.maskAt(bottom) or other.maskAt(top), game.board.mask.bits)
+                setups++
+            }
+            println("AUDIT $setups setups with $statusDp + $navDp dp bars cancel over the tray and reach both end rows")
+            assertEquals(90, setups)
+        }
+    }
+
+    @Test fun everySetupCancelsOverTheTrayWithoutSystemBars() = everySetupCancelsOverTheTray(0, 0)
+    @Test fun everySetupCancelsOverTheTrayBetweenTallSystemBars() = everySetupCancelsOverTheTray(40, 24)
+
+    @Test fun aPiecePickedUpHighInItsSlotStillGoesBackAndStillReachesTheBottomRow() = play("high") { graph, f ->
+        val game = graph.session.engine!!
+        val def = game.piece(0)!!.def
+        val grab = f.slotY - f.g.trayHeight / 2 + 6
+        // A wobble instead of a tap.
+        drag(f.slotX(0), grab, f.slotX(0) + 40, grab - 8, 3)
+        touch(MotionEvent.ACTION_UP, f.slotX(0) + 40, grab - 8)
+        assertEquals("wobble", 0, game.moves)
+        val anchor = (8 - def.height) * 8 + 2
+        drag(f.slotX(0), grab, f.fingerX(def, anchor), f.fingerY(def, anchor, grab))
+        touch(MotionEvent.ACTION_MOVE, f.slotX(0), grab)
+        touch(MotionEvent.ACTION_UP, f.slotX(0), grab)
+        assertEquals("back where it was picked up", 0, game.moves)
+        drag(f.slotX(0), grab, f.fingerX(def, anchor), f.fingerY(def, anchor, grab))
+        touch(MotionEvent.ACTION_UP, f.fingerX(def, anchor), f.fingerY(def, anchor, grab))
+        assertEquals(def.maskAt(anchor), game.board.mask.bits)
+    }
+
+    /** Top-left corner of the piece as drawn, read off its contact shadow. */
+    private fun drawnAt(drag: DragController, piece: TrayPiece, lift: Float, art: BlockArt, g: PlayfieldGeometry): Offset {
+        val shades = mutableListOf<Offset>()
+        CanvasDrawScope().draw(Density(3f), LayoutDirection.Ltr, Canvas(ImageBitmap(8, 8)), Size(1080f, 1900f)) {
+            val real = this
+            val spy = object : DrawScope by real {
+                override fun drawRoundRect(color: Color, topLeft: Offset, size: Size, cornerRadius: CornerRadius, style: DrawStyle,
+                    alpha: Float, colorFilter: ColorFilter?, blendMode: BlendMode) {
+                    if (color == art.palette.umbra && alpha == .34f) shades += topLeft
+                }
+            }
+            spy.floating(drag, piece, lift, art, g, 3f)
+        }
+        assertEquals(piece.def.cellCount, shades.size)
+        val first = piece.def.offset(0)
+        return shades[0] - Offset(21 * .35f + first % 8 * g.cell, 21f + first / 8 * g.cell)
+    }
+
+    /** One slow pull from the bottom of the tray to above the board, for every height a phone can leave. */
+    @Test fun theDrawnPieceIsAlwaysWhereItWouldLand() {
+        val piece = TrayPiece(PieceCatalog["SQUARE_2x2"])
+        val valid = BoardState().findAllValidPlacements(piece.def)
+        var narrowest = Float.MAX_VALUE
+        for (layout in TrayLayout.entries) for ((w, h) in listOf(996f to 1290f, 996f to 1400f, 996f to 1560f, 996f to 1900f,
+            720f to 900f, 1700f to 1720f, 2000f to 1200f)) for (lifted in ThumbLift.entries) {
+            val g = PlayfieldGeometry(w, h, 3f, layout)
+            val art = BlockArt(AppTheme.CATPPUCCIN_MOCHA.palette, BlockStyle.MINIMAL_FLAT, g.cell)
+            val lift = lifted.dp * 3
+            for (grabY in listOf(g.trayTop - 10, g.trayTop + 20, g.slotCenterY, g.trayTop + g.trayHeight)) {
+                val where = "$layout $w x $h $lifted from $grabY"
+                val drag = DragController()
+                drag.begin(1, piece, valid, g.slotCenterX(1) - 60, grabY)
+                drag.lift = 1f
+                val x = g.boardLeft + 4 * g.cell
+                val rows = mutableSetOf<Int>()
+                var bottomRow = 0
+                var last = Float.MAX_VALUE
+                var y = g.trayTop + g.trayHeight
+                while (last > g.boardTop + 2 * g.cell - 6) {
+                    // Sideways far enough to arm from the start.
+                    drag.move(x, y, g, lift, 18f)
+                    val bottom = g.bottomOf(y, lift, grabY)
+                    assertTrue("$where: the piece slipped back at $y", bottom < last)
+                    assertTrue("$where: the piece jumped at $y", last == Float.MAX_VALUE || last - bottom <= 3 * 3.5f)
+                    last = bottom
+                    if (y >= maxOf(minOf(grabY, g.slotCenterY), g.trayTop)) assertEquals("$where: caught at $y", -1, drag.anchor)
+                    if (drag.anchor >= 0) {
+                        rows += drag.anchor / 8
+                        if (drag.anchor / 8 == 6) bottomRow++
+                        val at = drawnAt(drag, piece, lift, art, g)
+                        assertEquals(where, g.boardLeft + drag.anchor % 8 * g.cell, at.x, .6f)
+                        assertEquals(where, g.rowOf(piece.def, y, lift, grabY), (at.y - g.boardTop) / g.cell, .01f)
+                        assertTrue("$where: ghost and piece are apart at $y",
+                            kotlin.math.abs((at.y - g.boardTop) / g.cell - drag.anchor / 8) <= SnapResolver.REACH + SnapResolver.HYSTERESIS)
+                    }
+                    // One dp at a time.
+                    y -= 3
+                }
+                assertEquals("$where: every row in one pull", (0..6).toSet(), rows)
+                if (w == 996f && grabY >= g.slotCenterY) narrowest = minOf(narrowest, bottomRow.toFloat())
+            }
+        }
+        println("AUDIT the bottom row is at least $narrowest dp of finger travel tall")
+        assertTrue("$narrowest dp", narrowest >= 18f)
+    }
+
+    @Test fun cancelStopsTheRunningLoopAndEverythingItStillOwed() = runBlocking {
+        val clock = BroadcastFrameClock()
+        val fx = FxPlaybackController(feedback)
+        fx.capture(BoardState())
+        fx.play(FxIntensity.FULL, 255uL, Lines(1), listOf(FxEvent.NovaBlast(27, 0, 255uL)), true, 4, 100, 7, true)
+        val loop = launch(clock, start = CoroutineStart.UNDISPATCHED) { fx.run() }
+        clock.sendFrame(10_000_000)
+        yield()
+        assertNotNull(fx.callout)
+        val sounds = feedback.sounds.size
+        fx.cancel()
+        fun assertGone() {
+            assertEquals(-1f, fx.clockMs, 0f)
+            assertEquals(0f, fx.durationMs, 0f)
+            assertNull(fx.callout)
+            assertEquals(0, fx.particles.count + fx.marks + fx.dealt)
+            assertEquals(0uL, fx.removed)
+            assertEquals("a cue outlived its playback", sounds, feedback.sounds.size)
+        }
+        assertGone()
+        clock.sendFrame(600_000_000)
+        yield()
+        assertTrue(loop.isCompleted)
+        assertGone()
+        val idle = launch(clock, start = CoroutineStart.UNDISPATCHED) { fx.run() }
+        assertTrue("nothing left to run", idle.isCompleted)
+        assertFalse(clock.hasAwaiters)
+    }
+
+    /** Plays carelessly, without waiting for effects, until [wanted] has just happened. */
+    private fun playUntil(graph: AppGraph, mode: GameMode, wanted: (GameSession) -> Boolean) {
+        graph.session.replay(RunInfo(mode, 8))
+        pumpUntil("$mode") { !graph.session.busy }
+        val bot = Bot(1, .0)
+        while (!wanted(graph.session)) {
+            val (slot, at) = bot.choose(graph.session.engine!!)!!
+            assertNotNull(graph.session.grab(slot))
+            assertTrue(graph.session.drop(slot, at / 8, at % 8, 0))
+        }
+    }
+
+    @Test fun leavingARunMidEffectSilencesItAtOnce() = play("silence") { graph, _ ->
+        val s = graph.session
+        val exits = listOf<Pair<String, Phone.() -> Unit>>(
+            "mode" to { click("FLUX") },
+            "new run" to { s.playAgain() },
+            "replay" to { s.replay(s.engine!!.info) },
+            "reset" to { graph.resetAll { } },
+            "other game" to { click("CRYSTAL") },
+            "other tab" to { click("TELEMETRY") })
+        val endings = listOf<Triple<GameMode, Sfx, (GameSession) -> Boolean>>(
+            Triple(GameMode.ZEN, Sfx.ZEN_RELIEF) { it.engine!!.lastMove.reliefCells != 0uL && it.hud.moves > 0 },
+            Triple(GameMode.PURE, Sfx.GAME_OVER) { it.report?.reason == DeathReason.NO_SPACE })
+        for ((mode, cue, ending) in endings) for ((name, leave) in exits) {
+            val where = "$mode, $name"
+            playUntil(graph, mode, ending)
+            idle(24)
+            assertTrue("$where: playing", s.fx.clockMs >= 0f)
+            feedback.sounds.clear()
+            leave()
+            assertEquals(where, -1f, s.fx.clockMs, 0f)
+            assertEquals(where, 0f, s.fx.durationMs, 0f)
+            assertNull(where, s.fx.callout)
+            assertEquals(where, 0, s.fx.particles.count)
+            pumpUntil(where) { !s.busy && !graph.crystalSession.busy }
+            idle(1500)
+            assertFalse("$where: heard ${feedback.sounds}", cue in feedback.sounds)
+            assertEquals(where, -1f, s.fx.clockMs, 0f)
+            click("PLAY")
+            click("BLOCK")
+            idle(50)
+            assertTrue(where, s.active)
+        }
     }
 }

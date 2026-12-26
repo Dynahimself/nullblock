@@ -5,15 +5,18 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import dev.dyna.nullblock.data.FxIntensity
 import dev.dyna.nullblock.engine.SpecialTileType
 import dev.dyna.nullblock.ui.theme.Palette
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 
 /** Constant-width strokes for the effects layer, sized once per layout. */
 @Immutable
@@ -31,7 +34,8 @@ fun DrawScope.drawFx(fx: FxPlaybackController, now: Float, art: BlockArt, ink: F
     val p = art.palette
     val rich = fx.intensity != FxIntensity.MINIMAL
     withTransform({ translate(g.boardLeft, g.boardTop) }) {
-        if (fx.landed != 0uL) landing(fx, now, g.cell)
+        if (fx.landed != 0uL) landing(fx, now, g.cell, p)
+        if (rich && fx.relief != 0uL) breath(fx, now, p, ink, g.cell)
         departures(fx, now, art, rich)
         if (!rich) return@withTransform
         if (fx.lines.count > 0) sweeps(fx, now, p, g.cell)
@@ -42,10 +46,10 @@ fun DrawScope.drawFx(fx: FxPlaybackController, now: Float, art: BlockArt, ink: F
             val x = (cell % 8 + .5f) * g.cell
             val y = (cell / 8 + .5f) * g.cell
             when (fx.markKind[m]) {
-                FxPlaybackController.MARK_NOVA -> nova(now - start, x, y, g.cell, ink)
-                FxPlaybackController.MARK_PRISM -> prism(now - start, x, y, g.cell, g.board)
-                FxPlaybackController.MARK_CRACK -> flash(now - start, x, y, g.cell, Color.White, 170f)
-                FxPlaybackController.MARK_SHATTER -> shatter(now - start, x, y, g.cell, ink)
+                FxPlaybackController.MARK_NOVA -> nova(now - start, x, y, g.cell, ink, p)
+                FxPlaybackController.MARK_PRISM -> prism(now - start, x, y, g.cell, g.board, p)
+                FxPlaybackController.MARK_CRACK -> flash(now - start, x, y, g.cell, p.specular, 170f)
+                FxPlaybackController.MARK_SHATTER -> shatter(now - start, x, y, g.cell, ink, p)
                 FxPlaybackController.MARK_AMP -> amp(now - start, x, y, art)
             }
         }
@@ -55,7 +59,7 @@ fun DrawScope.drawFx(fx: FxPlaybackController, now: Float, art: BlockArt, ink: F
 }
 
 /** New tiles glint once as they seat. */
-private fun DrawScope.landing(fx: FxPlaybackController, now: Float, cell: Float) {
+private fun DrawScope.landing(fx: FxPlaybackController, now: Float, cell: Float, p: Palette) {
     val t = unit(now, 0f, 150f)
     if (t >= 1f) return
     val grow = cell * .06f * (1 - t)
@@ -63,15 +67,67 @@ private fun DrawScope.landing(fx: FxPlaybackController, now: Float, cell: Float)
     while (cells != 0uL) {
         val i = cells.countTrailingZeroBits()
         cells = cells and (cells - 1uL)
-        drawRoundRect(Color.White, Offset(i % 8 * cell - grow, i / 8 * cell - grow),
+        drawRoundRect(p.specular, Offset(i % 8 * cell - grow, i / 8 * cell - grow),
             Size(cell + 2 * grow, cell + 2 * grow), CornerRadius(cell * .22f), alpha = .42f * (1 - t))
     }
+}
+
+/** Every relieved line fills with light and lets it go, like one slow breath. */
+private fun DrawScope.breath(fx: FxPlaybackController, now: Float, p: Palette, ink: FxInk, cell: Float) {
+    val t = unit(now, fx.reliefAt - 60f, 760f)
+    if (t <= 0f || t >= 1f) return
+    val glow = sin(t * PI.toFloat())
+    val open = easeOut(t)
+    for (n in 0..7) {
+        if (fx.reliefLines.rows and (1 shl n) != 0) lightTube(true, n * cell, glow, open, p, ink, cell)
+        if (fx.reliefLines.cols and (1 shl n) != 0) lightTube(false, n * cell, glow, open, p, ink, cell)
+    }
+}
+
+/** A bright rim and a thread of light that opens from the middle. The faint fill keeps crossings from showing as patches. */
+private fun DrawScope.lightTube(across: Boolean, at: Float, glow: Float, open: Float, p: Palette, ink: FxInk, cell: Float) {
+    val board = cell * 8
+    val inset = cell * .03f
+    val corner = CornerRadius(cell * .3f)
+    val from = if (across) Offset(inset, at + inset) else Offset(at + inset, inset)
+    val size = if (across) Size(board - 2 * inset, cell - 2 * inset) else Size(cell - 2 * inset, board - 2 * inset)
+    drawRoundRect(p.zen, from, size, corner, alpha = .12f * glow)
+    drawRoundRect(p.zen, from, size, corner, ink.thinRing, .85f * glow)
+    val middle = at + cell / 2
+    val near = board / 2 * (1 - open) + cell * .2f
+    val far = board - near
+    val thread = if (across) Offset(near, middle) else Offset(middle, near)
+    val end = if (across) Offset(far, middle) else Offset(middle, far)
+    drawLine(p.zen, thread, end, cell * .3f, StrokeCap.Round, alpha = .22f * glow)
+    drawLine(p.specular, thread, end, cell * .06f, StrokeCap.Round, alpha = .7f * glow)
+}
+
+/** A relieved tile loses its weight: it lightens, drifts up and thins out. Nothing bursts. */
+private fun DrawScope.dissolve(fx: FxPlaybackController, now: Float, art: BlockArt, i: Int) {
+    val t = unit(now, fx.vanishAt[i], FxPlaybackController.DISSOLVE_MS)
+    if (t >= 1f) return
+    val cell = art.cell
+    val x = i % 8 * cell
+    val y = i / 8 * cell - cell * .22f * t * t
+    val scale = 1 - .22f * t
+    with(art) { drawTile(x, y, fx.colors[i].toInt(), scale = scale, alpha = 1 - t * t * t) }
+    val inset = cell * (1 - scale) / 2 + cell * .035f
+    val side = cell - 2 * inset
+    drawRoundRect(art.palette.specular, Offset(x + inset, y + inset), Size(side, side), CornerRadius(side * .2f),
+        alpha = .5f * sin(t * PI.toFloat()))
 }
 
 /** Tiles that left the board hold their place until their wave arrives, flare, then collapse. */
 private fun DrawScope.departures(fx: FxPlaybackController, now: Float, art: BlockArt, rich: Boolean) {
     val cell = art.cell
-    var cells = fx.removed
+    if (rich) {
+        var calm = fx.relief
+        while (calm != 0uL) {
+            dissolve(fx, now, art, calm.countTrailingZeroBits())
+            calm = calm and (calm - 1uL)
+        }
+    }
+    var cells = if (rich) fx.removed and fx.relief.inv() else fx.removed
     while (cells != 0uL) {
         val i = cells.countTrailingZeroBits()
         cells = cells and (cells - 1uL)
@@ -88,7 +144,7 @@ private fun DrawScope.departures(fx: FxPlaybackController, now: Float, art: Bloc
         if (now >= start && flare > 0f) {
             val inset = cell * (1 - scale) / 2 + cell * .035f
             val side = cell - 2 * inset
-            if (side > 0f) drawRoundRect(Color.White, Offset(x + inset, y + inset), Size(side, side),
+            if (side > 0f) drawRoundRect(art.palette.specular, Offset(x + inset, y + inset), Size(side, side),
                 CornerRadius(side * .2f), alpha = flare * if (rich) .8f else .3f)
         }
     }
@@ -130,34 +186,29 @@ private fun DrawScope.front(horizontal: Boolean, start: Float, end: Float, middl
             1 -> .26f
             else -> .1f
         } * (.35f + .65f * fade)
-        drawRoundRect(if (layer == 2) Color.White else p.accent,
+        drawRoundRect(if (layer == 2) p.specular else p.accent,
             if (horizontal) Offset(from, middle - width / 2) else Offset(middle - width / 2, from),
             if (horizontal) Size(to - from, width) else Size(width, to - from), CornerRadius(width / 2),
             alpha = fade * if (layer == 0) .3f else .95f)
     }
     val spark = cell * .2f * fade
-    if (start > 0f) drawCircle(Color.White, spark, if (horizontal) Offset(from, middle) else Offset(middle, from), fade)
-    if (end < board) drawCircle(Color.White, spark, if (horizontal) Offset(to, middle) else Offset(middle, to), fade)
+    if (start > 0f) drawCircle(p.specular, spark, if (horizontal) Offset(from, middle) else Offset(middle, from), fade)
+    if (end < board) drawCircle(p.specular, spark, if (horizontal) Offset(to, middle) else Offset(middle, to), fade)
 }
 
-private val novaGold = Color(0xFFFFE08A)
-private val novaEmber = Color(0xFFFF9E64)
-private val prismCyan = Color(0xFF8BE9FF)
-private val steel = Color(0xFFD3DAEA)
-
-private fun DrawScope.nova(age: Float, x: Float, y: Float, cell: Float, ink: FxInk) {
+private fun DrawScope.nova(age: Float, x: Float, y: Float, cell: Float, ink: FxInk, p: Palette) {
     val t = age / 270f
     if (t >= 1f) return
     val reach = easeOut(t)
     val fade = 1 - t
     val center = Offset(x, y)
-    drawCircle(novaEmber, cell * 1.75f * reach, center, .34f * fade)
-    drawCircle(novaGold, cell * 1.1f * (1 - t * .6f), center, .75f * fade * fade)
-    drawCircle(novaGold, cell * (.3f + 1.85f * reach), center, fade, ink.ring)
-    drawCircle(Color.White, cell * (.2f + 1.5f * reach), center, .8f * fade, ink.thinRing)
+    drawCircle(p.ember, cell * 1.75f * reach, center, .34f * fade)
+    drawCircle(p.nova, cell * 1.1f * (1 - t * .6f), center, .75f * fade * fade)
+    drawCircle(p.nova, cell * (.3f + 1.85f * reach), center, fade, ink.ring)
+    drawCircle(p.specular, cell * (.2f + 1.5f * reach), center, .8f * fade, ink.thinRing)
 }
 
-private fun DrawScope.prism(age: Float, x: Float, y: Float, cell: Float, board: Float) {
+private fun DrawScope.prism(age: Float, x: Float, y: Float, cell: Float, board: Float, p: Palette) {
     val t = age / 270f
     if (t >= 1f) return
     val fade = 1 - t
@@ -169,13 +220,13 @@ private fun DrawScope.prism(age: Float, x: Float, y: Float, cell: Float, board: 
     var thickness = cell * .8f * fade
     var alpha = .38f
     for (layer in 0..2) {
-        val tint = if (layer == 2) Color.White else prismCyan
+        val tint = if (layer == 2) p.specular else p.prism
         drawRect(tint, Offset(left, y - thickness / 2), Size(right - left, thickness), alpha = alpha)
         drawRect(tint, Offset(x - thickness / 2, top), Size(thickness, bottom - top), alpha = alpha)
         thickness *= .42f
         alpha = min(1f, alpha + .3f)
     }
-    drawCircle(Color.White, cell * .42f * fade, Offset(x, y), fade)
+    drawCircle(p.specular, cell * .42f * fade, Offset(x, y), fade)
 }
 
 private fun DrawScope.flash(age: Float, x: Float, y: Float, cell: Float, color: Color, length: Float) {
@@ -185,10 +236,10 @@ private fun DrawScope.flash(age: Float, x: Float, y: Float, cell: Float, color: 
     drawRoundRect(color, Offset(x - side / 2, y - side / 2), Size(side, side), CornerRadius(side * .2f), alpha = .78f * (1 - t))
 }
 
-private fun DrawScope.shatter(age: Float, x: Float, y: Float, cell: Float, ink: FxInk) {
-    flash(age, x, y, cell, steel, 150f)
+private fun DrawScope.shatter(age: Float, x: Float, y: Float, cell: Float, ink: FxInk, p: Palette) {
+    flash(age, x, y, cell, p.steel, 150f)
     val t = age / 260f
-    if (t < 1f) drawCircle(steel, cell * (.4f + .8f * easeOut(t)), Offset(x, y), .8f * (1 - t), ink.thinRing)
+    if (t < 1f) drawCircle(p.steel, cell * (.4f + .8f * easeOut(t)), Offset(x, y), .8f * (1 - t), ink.thinRing)
 }
 
 private fun DrawScope.amp(age: Float, x: Float, y: Float, art: BlockArt) {
@@ -206,6 +257,11 @@ private fun DrawScope.squares(pool: ParticlePool, now: Float, p: Palette, cell: 
         val side = pool.size[i] * cell * (1 - t * .55f)
         val x = pool.x[i] * cell
         val y = pool.y[i] * cell
+        if (pool.color[i] == ParticlePool.MOTE) {
+            drawCircle(p.zen, side * 1.9f, Offset(x, y), .3f * (1 - t))
+            drawCircle(p.specular, side * .8f, Offset(x, y), .9f * (1 - t))
+            continue
+        }
         withTransform({
             translate(x, y)
             rotate(pool.spin[i] * t * 260f, Offset.Zero)
@@ -231,7 +287,7 @@ private fun DrawScope.perfect(age: Float, p: Palette, g: PlayfieldGeometry, ink:
         drawRoundRect(tint, Offset(i % 8 * g.cell + inset, i / 8 * g.cell + inset),
             Size(g.cell - 2 * inset, g.cell - 2 * inset), CornerRadius(g.cell * .2f), alpha = .85f * pulse)
     }
-    drawRoundRect(Color.White, Offset.Zero, Size(g.board, g.board), CornerRadius(g.cell * .2f), alpha = .2f * glow)
+    drawRoundRect(p.specular, Offset.Zero, Size(g.board, g.board), CornerRadius(g.cell * .2f), alpha = .2f * glow)
     val grow = g.cell * .14f * t
     drawRoundRect(p.warning, Offset(-grow, -grow), Size(g.board + 2 * grow, g.board + 2 * grow),
         CornerRadius(g.cell * .26f), ink.edge, alpha = glow)

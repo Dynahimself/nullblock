@@ -53,6 +53,15 @@ class CrystalTelemetryRepository(private val helper: NullBlockDatabase) {
 
     suspend fun bestScore(mode: CrystalMode): Long = read { sql.best(this, mode.name) }
 
+    /** Works for a run in progress, unlike the terminal-only analytics below. */
+    suspend fun pace(runId: String): CrystalPace = read {
+        rawQuery("""SELECT count(*),coalesce(sum(think_time_ms),0),coalesce(sum(missed_special_craft),0)
+            FROM crystal_moves WHERE run_id=?""", arrayOf(runId)).use {
+            check(it.moveToFirst())
+            CrystalPace(it.getInt(0), it.getLong(1), it.getInt(2))
+        }
+    }
+
     suspend fun overview(f: CrystalStatsFilter = CrystalStatsFilter()): CrystalOverview = read(f) { selection ->
         val spread = sql.spread(this, selection)
         rawQuery("""SELECT max(final_score),avg(final_score),count(*),sum(active_play_ms),sum(total_moves),

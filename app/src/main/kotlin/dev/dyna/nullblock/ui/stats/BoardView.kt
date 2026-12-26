@@ -17,35 +17,12 @@ import dev.dyna.nullblock.ui.theme.Type
 
 @Composable
 internal fun BoardView(queries: LabQueries) {
-    val filter = queries.filter
     val query = rememberQuery(queries) { queries.board() }
-    val (map, depth) = query.value ?: return if (query.failed) EmptyLab(filter, true) else Unit
-    val total = map.cells.sumOf { it.toLong() }
-    if (total == 0L) return EmptyLab(filter)
+    val (map, depth) = query.value ?: return if (query.failed) EmptyLab(queries.filter.narrow, true) else Unit
+    if (map.cells.all { it == 0 }) return EmptyLab(queries.filter.narrow)
     val p = LocalPalette.current
     LabScroll(query.stale) {
-        Panel {
-            var selected by remember(map) { mutableIntStateOf(map.cells.indices.maxBy { map.cells[it] }) }
-            Heading("Where blocks land", trailing = "Tap a cell")
-            BoxWithConstraints(Modifier.padding(top = 10.dp)) {
-                val side = minOf(maxWidth * .61f, 300.dp)
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Heatmap(map.cells, selected, { selected = it }, side)
-                    Column(Modifier.weight(1f).height(side)) {
-                        Text("Row ${selected / 8 + 1}", style = Type.strong, color = p.text)
-                        Text("Column ${selected % 8 + 1}", style = Type.strong, color = p.text)
-                        Text(grouped(map.cells[selected].toLong()), style = Type.stat, color = p.text,
-                            modifier = Modifier.padding(top = 12.dp))
-                        Text("blocks", style = Type.label, color = p.subtext)
-                        Text(decimal(map.cells[selected] * 100.0 / total, 2) + "%", style = Type.stat, color = p.text,
-                            modifier = Modifier.padding(top = 8.dp))
-                        Text("of all", style = Type.label, color = p.subtext)
-                        Spacer(Modifier.weight(1f))
-                        HeatLegend(map.cells.min(), map.cells.max())
-                    }
-                }
-            }
-        }
+        HeatPanel("Where blocks land", map.cells, "blocks")
         Panel {
             val rows = map.rowClears.sum()
             val cols = map.colClears.sum()
@@ -78,6 +55,37 @@ internal fun BoardView(queries: LabQueries) {
                 Column(Modifier.weight(1f)) {
                     Text("Isolated holes", style = Type.label, color = p.subtext)
                     BinLine(depth.map { it.avgHoles }, bins, "", 1, p.accent, Modifier.height(96.dp))
+                }
+            }
+        }
+    }
+}
+
+/** An 8×8 heatmap with one cell read out beside it. [controls] sit between the title and the map. */
+@Composable
+internal fun HeatPanel(title: String, cells: IntArray, noun: String, controls: @Composable () -> Unit = {}) {
+    val p = LocalPalette.current
+    Panel {
+        var picked by remember { mutableIntStateOf(-1) }
+        // Until a cell is tapped, the busiest one speaks for the board.
+        val selected = if (picked >= 0) picked else cells.indices.maxBy { cells[it] }
+        val total = cells.sumOf { it.toLong() }.coerceAtLeast(1)
+        Heading(title, trailing = "Tap a cell")
+        controls()
+        BoxWithConstraints(Modifier.padding(top = 10.dp)) {
+            val side = minOf(maxWidth * .61f, 300.dp)
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Heatmap(cells, selected, { picked = it }, side, "$title, busiest cell ${cells.max()} $noun")
+                Column(Modifier.weight(1f).height(side)) {
+                    Text("Row ${selected / 8 + 1}", style = Type.strong, color = p.text)
+                    Text("Column ${selected % 8 + 1}", style = Type.strong, color = p.text)
+                    Text(grouped(cells[selected].toLong()), style = Type.stat, color = p.text, modifier = Modifier.padding(top = 12.dp))
+                    Text(noun, style = Type.label, color = p.subtext)
+                    Text(decimal(cells[selected] * 100.0 / total, 2) + "%", style = Type.stat, color = p.text,
+                        modifier = Modifier.padding(top = 8.dp))
+                    Text("of all", style = Type.label, color = p.subtext)
+                    Spacer(Modifier.weight(1f))
+                    HeatLegend(cells.min(), cells.max())
                 }
             }
         }

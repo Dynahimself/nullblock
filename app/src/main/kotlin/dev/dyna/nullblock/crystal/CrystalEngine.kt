@@ -6,6 +6,7 @@ import java.time.LocalDate
 import java.util.UUID
 
 /** Seed codes are shared with the block game. Each mode salts them into its own stream. */
+@androidx.compose.runtime.Immutable
 data class CrystalRunInfo(
     val mode: CrystalMode,
     val seed: Long,

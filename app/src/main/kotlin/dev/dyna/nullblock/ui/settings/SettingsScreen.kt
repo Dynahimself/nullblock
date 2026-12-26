@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -23,8 +24,14 @@ import androidx.compose.ui.unit.dp
 import dev.dyna.nullblock.audio.GameFeedback
 import dev.dyna.nullblock.audio.Haptic
 import dev.dyna.nullblock.audio.Sfx
+import dev.dyna.nullblock.crystal.CrystalColor
+import dev.dyna.nullblock.crystal.CrystalMode
 import dev.dyna.nullblock.data.*
+import dev.dyna.nullblock.engine.GameMode
+import dev.dyna.nullblock.ui.ActiveGame
+import dev.dyna.nullblock.ui.GameSwitcher
 import dev.dyna.nullblock.ui.components.*
+import dev.dyna.nullblock.ui.crystal.CrystalArt
 import dev.dyna.nullblock.ui.game.BlockArt
 import dev.dyna.nullblock.ui.stats.ExportFormat
 import dev.dyna.nullblock.ui.theme.LocalPalette
@@ -34,18 +41,19 @@ import dev.dyna.nullblock.ui.theme.palette
 
 /** Every setting is a visible set of choices that applies, and where possible demonstrates itself, on tap. */
 @Composable
-fun SettingsScreen(repository: SettingsRepository, feedback: GameFeedback, onExport: (ExportFormat) -> Unit,
-    onFairness: () -> Unit, onReset: () -> Unit, modifier: Modifier = Modifier) {
+fun SettingsScreen(repository: SettingsRepository, feedback: GameFeedback, game: ActiveGame,
+    onExport: (ActiveGame, ExportFormat) -> Unit, onFairness: () -> Unit, onReset: () -> Unit, modifier: Modifier = Modifier) {
     val s by repository.settings.collectAsState()
     val p = LocalPalette.current
     var confirming by remember { mutableStateOf(false) }
+    var exported by rememberSaveable(game) { mutableStateOf(game) }
     Box(modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp).padding(top = 14.dp, bottom = 16.dp),
             Arrangement.spacedBy(10.dp)) {
             Text("Settings", style = Type.title, color = p.text, modifier = Modifier.padding(bottom = 2.dp).semantics { heading() })
             Group("Appearance") {
                 PreviewPicker("Theme", AppTheme.entries, s.theme, { next -> repository.update { it.copy(theme = next) } }, { it.palette },
-                    { s.blockStyle }) {
+                    { s.blockStyle }, gem = true) {
                     when (it) {
                         AppTheme.CATPPUCCIN_MOCHA -> "Mocha"
                         AppTheme.AMOLED_BLACK -> "AMOLED"
@@ -54,7 +62,7 @@ fun SettingsScreen(repository: SettingsRepository, feedback: GameFeedback, onExp
                     }
                 }
                 PreviewPicker("Block style", BlockStyle.entries, s.blockStyle, { next -> repository.update { it.copy(blockStyle = next) } },
-                    { p }, { it }) {
+                    { p }, { it }, gem = false) {
                     when (it) {
                         BlockStyle.BEVEL_TACTILE -> "Bevel"
                         BlockStyle.MINIMAL_FLAT -> "Flat"
@@ -64,7 +72,15 @@ fun SettingsScreen(repository: SettingsRepository, feedback: GameFeedback, onExp
                 Choice("Tray", TrayLayout.entries, s.trayLayout, { next -> repository.update { it.copy(trayLayout = next) } }) { it.title }
             }
             Group("Feel and feedback") {
-                Choice("Effects", FxIntensity.entries, s.fxIntensity, { next -> repository.update { it.copy(fxIntensity = next) } }) { it.title }
+                Choice("Block FX", FxIntensity.entries, s.fxIntensity, { next -> repository.update { it.copy(fxIntensity = next) } }) { it.title }
+                Choice("Crystal FX", CrystalFxDensity.entries, s.crystalFx, { next ->
+                    repository.update { it.copy(crystalFx = next) }
+                    // A denser setting answers with a deeper chain.
+                    if (next != CrystalFxDensity.OFF) {
+                        feedback.play(Sfx.cascade(next.ordinal * 2))
+                        feedback.play(Haptic.CLEAR)
+                    }
+                }) { it.title }
                 Choice("Haptics", HapticLevel.entries, s.haptics, { next ->
                     repository.update { it.copy(haptics = next) }
                     feedback.play(Haptic.CLEAR)
@@ -82,9 +98,13 @@ fun SettingsScreen(repository: SettingsRepository, feedback: GameFeedback, onExp
                 Choice("Live stats", LiveHudMode.entries, s.liveHud, { next -> repository.update { it.copy(liveHud = next) } }) { it.title }
             }
             Group("Data and transparency") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Export runs", style = Type.body, color = p.subtext, modifier = Modifier.width(92.dp))
+                    GameSwitcher(exported, { exported = it }, Modifier.weight(1f), 40.dp)
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    KeyButton("EXPORT JSON", { onExport(ExportFormat.JSON) }, Modifier.weight(1f), icon = Glyph.EXPORT)
-                    KeyButton("EXPORT CSV", { onExport(ExportFormat.CSV) }, Modifier.weight(1f), icon = Glyph.EXPORT)
+                    KeyButton("EXPORT JSON", { onExport(exported, ExportFormat.JSON) }, Modifier.weight(1f), icon = Glyph.EXPORT)
+                    KeyButton("EXPORT CSV", { onExport(exported, ExportFormat.CSV) }, Modifier.weight(1f), icon = Glyph.EXPORT)
                 }
                 KeyButton("FAIRNESS AND SCORING", onFairness, Modifier.fillMaxWidth(), icon = Glyph.SEED)
                 KeyButton("RESET ALL STATS", { confirming = true }, Modifier.fillMaxWidth(), KeyTone.DANGER)
@@ -105,8 +125,8 @@ private val Enum<*>.title get() = name.lowercase().replaceFirstChar { it.upperca
 internal fun ResetFlow(onDismiss: () -> Unit, onConfirm: () -> Unit) {
     var sure by remember { mutableStateOf(false) }
     if (!sure) {
-        DecisionDialog("Reset all stats?", "This deletes every run, every recorded move and the saved board in all three modes. " +
-            "Settings stay as they are. Export first if you want a copy.", "CONTINUE", { sure = true }, onDismiss, KeyTone.PRIMARY)
+        DecisionDialog("Reset all stats?", "This deletes every run, every recorded move and every saved board in both Block and " +
+            "Crystal, in all ${GameMode.entries.size + CrystalMode.entries.size} modes. Settings stay as they are. Export first if you want a copy.", "CONTINUE", { sure = true }, onDismiss, KeyTone.PRIMARY)
     } else {
         DecisionDialog("Delete everything now?", "There is no undo.", "DELETE ALL", onConfirm, onDismiss)
     }
@@ -130,10 +150,10 @@ private fun <T> Choice(name: String, options: List<T>, selected: T, onSelect: (T
     }
 }
 
-/** Options drawn as real tiles, because a palette or a bevel is easier to see than to name. */
+/** Options drawn with the real art of both games: a palette is easier to see than to name. */
 @Composable
 private fun <T> PreviewPicker(name: String, options: List<T>, selected: T, onSelect: (T) -> Unit, palette: (T) -> Palette,
-    style: (T) -> BlockStyle, label: (T) -> String) {
+    style: (T) -> BlockStyle, gem: Boolean, label: (T) -> String) {
     val p = LocalPalette.current
     Column {
         Text(name, style = Type.body, color = p.subtext, modifier = Modifier.padding(bottom = 6.dp))
@@ -147,7 +167,7 @@ private fun <T> PreviewPicker(name: String, options: List<T>, selected: T, onSel
                         .selectable(on, role = Role.RadioButton) { onSelect(option) }.padding(top = 9.dp, bottom = 7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    TileStrip(skin, style(option), 20.dp)
+                    TileStrip(skin, style(option), gem, if (gem) 18.dp else 20.dp)
                     Text(label(option), style = Type.strong, color = if (on) skin.text else skin.subtext, maxLines = 1)
                 }
             }
@@ -156,14 +176,17 @@ private fun <T> PreviewPicker(name: String, options: List<T>, selected: T, onSel
 }
 
 @Composable
-private fun TileStrip(palette: Palette, style: BlockStyle, side: Dp) {
+private fun TileStrip(palette: Palette, style: BlockStyle, gem: Boolean, side: Dp) {
     val px = with(LocalDensity.current) { side.toPx() }
     val art = remember(palette, style, px) { BlockArt(palette, style, px) }
-    Canvas(Modifier.size(side * 3, side)) {
+    // Gems leave air around them that tiles do not, so theirs is drawn a little larger.
+    val crystal = remember(palette, px, gem) { if (gem) CrystalArt(palette, px * 1.25f) else null }
+    Canvas(Modifier.size(side * if (gem) 3.35f else 3f, side)) {
         with(art) {
             drawTile(0f, 0f, 7)
             drawTile(px, 0f, 0)
-            drawTile(2 * px, 0f, 2)
+            if (crystal == null) drawTile(2 * px, 0f, 2)
         }
+        if (crystal != null) with(crystal) { drawGem(px * 2.1f, -px * .125f, CrystalColor.RUBY.ordinal) }
     }
 }

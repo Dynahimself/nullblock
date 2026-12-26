@@ -19,6 +19,9 @@ fun percent(n: Double): String = if (n in .05..99.95) decimal(n) + "%" else deci
 
 fun seconds(ms: Double): String = if (ms >= 100_000) decimal(ms / 1000, 0) + "s" else decimal(ms / 1000, 2) + "s"
 
+/** A pace, or a dash before there is one: a fresh run has no average to show. */
+fun pace(ms: Double, digits: Int = 2): String = if (ms <= 0) "–" else if (digits == 2) seconds(ms) else decimal(ms / 1000, digits) + "s"
+
 fun duration(ms: Long): String {
     val s = ms / 1000
     return when {
@@ -50,8 +53,14 @@ fun whenPlayed(ms: Long, now: Long = System.currentTimeMillis(), zone: ZoneId = 
     }
 }
 
-/** Modes with finished chrome. ZEN joins with its relief effect, BLITZ with its countdown. */
-val playableModes = listOf(GameMode.PURE, GameMode.PURE_DAILY, GameMode.FLUX)
+/** Rounded up to the next tenth, so the clock reads 0:00.0 only once time is really gone. */
+fun countdown(ms: Long): String {
+    val tenths = (ms + 99) / 100
+    return "${tenths / 600}:${(tenths % 600 / 10).toString().padStart(2, '0')}.${tenths % 10}"
+}
+
+/** Every mode, in the order the switcher shows them. */
+val playableModes: List<GameMode> = GameMode.entries
 
 val GameMode.label: String get() = if (this == GameMode.PURE_DAILY) "DAILY" else name
 

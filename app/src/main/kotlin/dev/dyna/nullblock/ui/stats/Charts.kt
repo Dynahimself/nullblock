@@ -108,7 +108,7 @@ private fun DrawScope.label(ink: ChartInk, laid: TextLayoutResult, x: Float, y: 
 /** Hairline grid at round numbers. [unit] is appended to every tick. */
 private fun CacheDrawScope.plot(ink: ChartInk, max: Double, ticks: Int = 3, gutter: Dp = 34.dp, bottom: Dp = 18.dp,
     head: Dp = 7.dp, unit: String = "", whole: Boolean = false): Plot {
-    val step = niceStep(max, ticks).let { if (whole) it.coerceAtLeast(1.0) else it }
+    val step = niceStep(max, ticks).let { if (whole) ceil(it) else it }
     val top = (ceil(max / step) * step).coerceAtLeast(step)
     val area = Rect(gutter.toPx(), head.toPx(), size.width - 2.dp.toPx(), size.height - bottom.toPx())
     val plot = Plot(area, top)
@@ -273,13 +273,14 @@ internal fun ScoreHistogram(buckets: List<HistogramBucket>, width: Int, median: 
 
 /** One hue from empty cell to full strength. Labels switch ink by the fill's luminance. */
 @Composable
-internal fun Heatmap(cells: IntArray, selected: Int, onSelect: (Int) -> Unit, side: Dp, modifier: Modifier = Modifier) {
+internal fun Heatmap(cells: IntArray, selected: Int, onSelect: (Int) -> Unit, side: Dp, description: String,
+    modifier: Modifier = Modifier) {
     val ink = rememberChartInk()
     val p = ink.palette
     val active by rememberUpdatedState(selected)
     val low = cells.min()
     val high = cells.max()
-    Chart(modifier.size(side).semantics { contentDescription = "Placement heatmap, busiest cell $high blocks" }
+    Chart(modifier.size(side).semantics { contentDescription = description }
         .pointerInput(Unit) {
             detectTapGestures { at ->
                 val cell = size.width / 8f
@@ -447,7 +448,8 @@ internal fun HourMatrix(hours: List<HourOfDayStats>, picked: Int, onPick: (Int) 
 /** One value per move. Dense runs become an area, short ones keep their dots. [marks] sit on the baseline. */
 @Composable
 internal fun MoveSeries(values: List<Double>, unit: String, color: Color, bars: Boolean, picked: Int, onPick: (Int) -> Unit,
-    modifier: Modifier = Modifier, ceiling: Double? = null, axis: Boolean = true, marks: List<Int> = emptyList()) {
+    modifier: Modifier = Modifier, ceiling: Double? = null, axis: Boolean = true, marks: List<Int> = emptyList(),
+    whole: Boolean = false) {
     val ink = rememberChartInk()
     val p = ink.palette
     val selected by rememberUpdatedState(picked)
@@ -457,7 +459,7 @@ internal fun MoveSeries(values: List<Double>, unit: String, color: Color, bars: 
             onPick(((at.x - left) / (size.width - 2.dp.toPx() - left) * values.size).toInt().coerceIn(0, values.lastIndex))
         }
     }) {
-        val plot = plot(ink, ceiling ?: values.max(), ticks = 2, unit = unit, bottom = if (axis) 18.dp else 6.dp)
+        val plot = plot(ink, ceiling ?: values.max(), ticks = 2, unit = unit, bottom = if (axis) 18.dp else 6.dp, whole = whole)
         val band = plot.area.width / values.size
         fun x(i: Int) = plot.area.left + band * (i + .5f)
         val gap = if (band > 4.dp.toPx()) 1.dp.toPx() else 0f

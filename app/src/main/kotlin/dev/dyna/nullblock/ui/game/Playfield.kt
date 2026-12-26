@@ -18,7 +18,6 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -26,11 +25,8 @@ import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import dev.dyna.nullblock.data.AppSettings
@@ -114,7 +110,8 @@ fun Playfield(session: GameSession, settings: AppSettings, modifier: Modifier = 
                 if (drag.slot >= 0 && piece != null) floating(drag, piece, lifted, art, geometry, density)
             }
             if (settings.ghostPreview == GhostPreview.FULL) GhostCallout(session, drag, geometry, lifted)
-            ClearCallout(session.fx, geometry)
+            BoardCallout(session.fx.callout, { session.fx.clockMs }, geometry.wellLeft + geometry.well / 2, geometry.boardTop,
+                geometry.board, geometry.cell)
         }
     }
 }
@@ -322,7 +319,7 @@ internal fun DrawScope.floating(drag: DragController, piece: TrayPiece, lifted: 
     val homeX = g.slotCenterX(drag.slot)
     val homeY = g.slotCenterY
     val centerX = homeX + (drag.x - homeX) * t
-    val centerY = homeY + (drag.y - lifted - h / 2 - homeY) * t
+    val centerY = homeY + (g.bottomOf(drag.y, lifted, drag.grabY) - h / 2 - homeY) * t
     val left = centerX - w * scale / 2
     val top = centerY - h * scale / 2
     // A flat contact shadow is enough to read as height, and costs one rect per cell.
@@ -331,7 +328,7 @@ internal fun DrawScope.floating(drag: DragController, piece: TrayPiece, lifted: 
     val shade = Size(cell * .94f, cell * .94f)
     for (j in 0 until piece.def.cellCount) {
         val o = piece.def.offset(j)
-        drawRoundRect(Color.Black, Offset(left + o % 8 * cell + drop * .35f, top + o / 8 * cell + drop), shade,
+        drawRoundRect(art.palette.umbra, Offset(left + o % 8 * cell + drop * .35f, top + o / 8 * cell + drop), shade,
             CornerRadius(cell * .2f), alpha = .34f * t)
     }
     with(art) { drawPiece(piece, left, top, scale) }
@@ -359,7 +356,7 @@ private fun GhostCallout(session: GameSession, drag: DragController, g: Playfiel
             val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
             layout(placeable.width, placeable.height) {
                 // Placement reads the pointer, so following the finger never recomposes.
-                val top = drag.y - lifted - piece.def.height * g.cell - gap - placeable.height
+                val top = g.bottomOf(drag.y, lifted, drag.grabY) - piece.def.height * g.cell - gap - placeable.height
                 val x = (drag.x - placeable.width / 2f).coerceIn(g.wellLeft, g.wellLeft + g.well - placeable.width)
                 placeable.place(IntOffset(x.roundToInt(), top.coerceAtLeast(g.wellTop - placeable.height - gap).roundToInt()))
             }
@@ -389,47 +386,5 @@ internal data class Forecast(val lines: Int, val streak: Int, val perfect: Boole
             val carried = piece.special == SpecialTileType.ARMOR
             return Forecast(lines.count, game.comboStreak + 1, left == 0uL && !carried)
         }
-    }
-}
-
-/** The result, called out over the board while the effect plays. Never takes input. */
-@Composable
-private fun ClearCallout(fx: FxPlaybackController, g: PlayfieldGeometry) {
-    val callout = fx.callout ?: return
-    val p = LocalPalette.current
-    Column(
-        Modifier.layout { measurable, constraints ->
-            val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
-            layout(placeable.width, placeable.height) {
-                val y = g.boardTop + (callout.row * g.cell - placeable.height / 2f)
-                    .coerceIn(g.cell * .3f, g.board - placeable.height - g.cell * .3f)
-                placeable.placeWithLayer(((g.wellLeft * 2 + g.well - placeable.width) / 2).roundToInt(), y.roundToInt()) {
-                    val now = fx.clockMs.coerceAtLeast(0f)
-                    val grow = (now / 70f).coerceAtMost(1f)
-                    val out = ((now - 400f) / 150f).coerceIn(0f, 1f)
-                    alpha = grow * (1 - out)
-                    val s = if (grow < 1f) .7f + .38f * grow else 1.08f - .08f * ((now - 70f) / 90f).coerceIn(0f, 1f)
-                    scaleX = s
-                    scaleY = s
-                    translationY = -out * 14.dp.toPx()
-                }
-            }
-        },
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        OutlinedText(callout.title, if (callout.big) Type.score else Type.hero,
-            if (callout.title.startsWith("PERFECT")) p.warning else p.text)
-        if (callout.detail.isNotEmpty()) OutlinedText(callout.detail, Type.title, p.accent)
-    }
-}
-
-/** Lettering with a solid dark rim. It stays readable over any mix of tiles. */
-@Composable
-private fun OutlinedText(text: String, style: TextStyle, color: Color) {
-    val rim = with(LocalDensity.current) { Stroke(7.dp.toPx(), join = StrokeJoin.Round) }
-    Box(contentAlignment = Alignment.Center) {
-        Text(text, style = style.copy(drawStyle = rim), color = LocalPalette.current.crust, textAlign = TextAlign.Center,
-            modifier = Modifier.clearAndSetSemantics { })
-        Text(text, style = style, color = color, textAlign = TextAlign.Center)
     }
 }

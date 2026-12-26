@@ -115,8 +115,8 @@ internal class CountingFrameClock : MonotonicFrameClock {
     }
 }
 
-/** A 1080 by 2400 phone with a 28 dp status bar and a 16 dp gesture bar, driven like a user would. */
-internal class Phone(private val activity: MainActivity, content: @Composable () -> Unit) {
+/** A 1080 by 2400 phone with a 28 dp status bar and a 16 dp gesture bar unless told otherwise, driven like a user would. */
+internal class Phone(private val activity: MainActivity, statusDp: Int = 28, navDp: Int = 16, content: @Composable () -> Unit) {
     val view = ComposeView(activity)
     val frames = CountingFrameClock()
     private val scope = CoroutineScope(Dispatchers.Main + frames + Job())
@@ -130,8 +130,8 @@ internal class Phone(private val activity: MainActivity, content: @Composable ()
         view.setParentCompositionContext(recomposer)
         // Every platform dispatch passes through here, so the tree always sees the same bars.
         val bars = WindowInsetsCompat.Builder()
-            .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, 84, 0, 0))
-            .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 0, 48)).build()
+            .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, statusDp * 3, 0, 0))
+            .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 0, navDp * 3)).build()
         ViewCompat.setOnApplyWindowInsetsListener(view) { _, _ -> bars }
         activity.setContentView(view)
         view.setContent(content)
@@ -194,10 +194,21 @@ internal class Phone(private val activity: MainActivity, content: @Composable ()
         idle(700)
     }
 
-    fun bounds(text: String): Rect = nodes().first { n -> n.says().any { it.contains(text) } }.boundsInRoot
+    fun bounds(text: String, exact: Boolean = false): Rect =
+        nodes().first { n -> n.says().any { if (exact) it == text else it.contains(text) } }.boundsInRoot
+
+    fun selected(text: String) = nodes().any { n -> n.says().any { it == text } && n.config.getOrNull(SemanticsProperties.Selected) == true }
 
     fun click(text: String) {
         val node = nodes().last { n -> n.says().any { it == text } && SemanticsActions.OnClick in n.config }
+        checkNotNull(node.config[SemanticsActions.OnClick].action).invoke()
+        idle(32)
+    }
+
+    /** The option beside the row label [heading], for choices that share their words with another row. */
+    fun clickBeside(heading: String, text: String) {
+        val row = bounds(heading, exact = true).center.y
+        val node = nodes().first { n -> n.says().any { it == text } && SemanticsActions.OnClick in n.config && row in n.boundsInRoot.top..n.boundsInRoot.bottom }
         checkNotNull(node.config[SemanticsActions.OnClick].action).invoke()
         idle(32)
     }
@@ -236,23 +247,33 @@ internal class Phone(private val activity: MainActivity, content: @Composable ()
 }
 
 /** Playfield geometry as laid out on the test phone, in root pixels. */
-internal class Field(val g: PlayfieldGeometry, private val left: Float, private val top: Float) {
+internal class Field(val g: PlayfieldGeometry, private val left: Float, private val top: Float, private val lift: ThumbLift) {
     fun slotX(slot: Int) = left + g.slotCenterX(slot)
     val slotY get() = top + g.slotCenterY
-    /** Finger position that puts the piece exactly on [anchor]. */
+    val trayBottom get() = top + g.trayTop + g.trayHeight
+    /** Finger position that puts the piece exactly on [anchor], for a piece picked up at [grabY] or lower than its slot's centre. */
     fun fingerX(def: PieceDef, anchor: Int) = left + g.boardLeft + (anchor % 8 + def.width / 2f) * g.cell
-    fun fingerY(def: PieceDef, anchor: Int) =
-        top + g.boardTop + (anchor / 8 + def.height) * g.cell + ThumbLift.MEDIUM.dp * 3
+    fun fingerY(def: PieceDef, anchor: Int, grabY: Float = slotY): Float {
+        // The lift depends on the finger, so the finger is searched for. A higher finger is always a higher piece.
+        val wanted = g.boardTop + (anchor / 8 + def.height) * g.cell
+        var low = wanted
+        var high = wanted + lift.dp * 3
+        repeat(40) {
+            val mid = (low + high) / 2
+            if (g.bottomOf(mid, lift.dp * 3, grabY - top) < wanted) low = mid else high = mid
+        }
+        return top + (low + high) / 2
+    }
 }
 
-internal fun Phone.field(layout: TrayLayout = TrayLayout.STANDARD): Field {
+internal fun Phone.field(layout: TrayLayout = TrayLayout.STANDARD, lift: ThumbLift = ThumbLift.MEDIUM): Field {
     val b = bounds("Board, ")
-    return Field(PlayfieldGeometry(b.width, b.height, 3f, layout), b.left, b.top)
+    return Field(PlayfieldGeometry(b.width, b.height, 3f, layout), b.left, b.top, lift)
 }
 
-internal fun onPhone(content: @Composable () -> Unit, block: Phone.() -> Unit) {
+internal fun onPhone(content: @Composable () -> Unit, statusDp: Int = 28, navDp: Int = 16, block: Phone.() -> Unit) {
     Robolectric.buildActivity(MainActivity::class.java).setup().use {
-        val phone = Phone(it.get(), content)
+        val phone = Phone(it.get(), statusDp, navDp, content)
         try {
             phone.block()
         } finally {
@@ -315,6 +336,11 @@ internal class Bot(seed: Int, private val care: Double) {
             val timing = timing(game, at)
             at += timing.thinkMs + timing.dragMs
             game.advanceActiveTime(timing.thinkMs + timing.dragMs)
+            if (game.death != null) {
+                // Blitz ran out while thinking.
+                graph.telemetry.checkpoint(game, at)
+                return
+            }
             check(game.place(move.first, move.second / 8, move.second % 8))
             graph.telemetry.recordMove(game, timing.copy(timestampMs = at))
         }

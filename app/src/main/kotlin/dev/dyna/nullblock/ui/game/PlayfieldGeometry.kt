@@ -27,10 +27,11 @@ class PlayfieldGeometry(width: Float, height: Float, density: Float, layout: Tra
     val trayHeight = (height - well - gap).coerceIn(trayMin, trayMax)
     private val slack = (height - well - gap - trayHeight).coerceAtLeast(0f)
     val wellLeft = floor((width - well) / 2)
-    val wellTop = floor(slack * .4f)
+    // Spare height goes between board and tray first, where it keeps the bottom row and the slots apart.
+    val wellTop = floor(slack * .22f)
     val boardLeft = wellLeft + frame
     val boardTop = wellTop + frame
-    val trayTop = wellTop + well + gap + floor(slack * .3f)
+    val trayTop = wellTop + well + gap + floor(slack * .52f)
     private val slotGap = 8 * density
     val slotWidth = (well - 2 * slotGap) / 3
     private val roomX = slotWidth - 12 * density
@@ -43,6 +44,8 @@ class PlayfieldGeometry(width: Float, height: Float, density: Float, layout: Tra
     fun slotLeft(slot: Int) = wellLeft + (slotWidth + slotGap) * slot
     fun slotCenterX(slot: Int) = slotLeft(slot) + slotWidth / 2
     val slotCenterY get() = trayTop + trayHeight / 2
+    /** From here up a piece floats at the full thumb lift: two rows above the bottom of the board. */
+    private val liftedY = boardTop + board - 2 * cell
 
     /** Slots own the whole tray band, including the gap above it, so near misses still pick up. */
     fun slotAt(x: Float, y: Float): Int {
@@ -56,10 +59,26 @@ class PlayfieldGeometry(width: Float, height: Float, density: Float, layout: Tra
         return if (row in 0..7 && col in 0..7) row * 8 + col else -1
     }
 
+    /** The height a piece rests at under the finger: where it was picked up, or its slot's centre if that is higher. */
+    private fun restY(grabY: Float) = grabY.coerceIn(trayTop, slotCenterY)
+
+    /** Coming back to where the piece was picked up, or lower, always means putting it back. */
+    fun returned(pointerY: Float, grabY: Float, slop: Float) = pointerY >= restY(grabY) - slop
+
+    /**
+     * Bottom edge of a held piece. The lift grows from nothing in the tray to [lift] over the board, so
+     * the bottom row is reached above the tray and a finger on a slot is never over the board. Snapping
+     * and drawing both ask here, so what is seen is what lands.
+     */
+    fun bottomOf(pointerY: Float, lift: Float, grabY: Float): Float {
+        val rest = restY(grabY)
+        return pointerY - lift * ((rest - pointerY) / (rest - liftedY)).coerceIn(0f, 1f)
+    }
+
     /** Board coordinates, in cells, of the lifted piece's top-left corner. */
     fun columnOf(piece: PieceDef, pointerX: Float) = (pointerX - piece.width * cell / 2 - boardLeft) / cell
-    fun rowOf(piece: PieceDef, pointerY: Float, lift: Float) =
-        (pointerY - lift - piece.height * cell - boardTop) / cell
+    fun rowOf(piece: PieceDef, pointerY: Float, lift: Float, grabY: Float) =
+        (bottomOf(pointerY, lift, grabY) - piece.height * cell - boardTop) / cell
 }
 
 /**

@@ -18,6 +18,11 @@ data class CrystalMoveRecord(
     }
 }
 
+/** Running totals of a run in progress. */
+data class CrystalPace(val moves: Int, val thinkMs: Long, val missedCrafts: Int) {
+    val avgThinkMs get() = if (moves == 0) 0.0 else thinkMs.toDouble() / moves
+}
+
 enum class CrystalModeFilter { ALL, CLASSIC, DAILY, ZEN, BLITZ, ARCANE }
 
 /** Runs belong to the local calendar day they started. Windows include today. */

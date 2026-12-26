@@ -1,15 +1,19 @@
 package dev.dyna.nullblock.ui.theme
 
+import android.app.Activity
 import android.util.LruCache
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -18,13 +22,16 @@ import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import dev.dyna.nullblock.data.AppSettings
 import dev.dyna.nullblock.data.BlockStyle
+import dev.dyna.nullblock.ui.crystal.CrystalArt
 import dev.dyna.nullblock.ui.game.BlockArt
 
 val LocalPalette = staticCompositionLocalOf { AppSettings().theme.palette }
 val LocalBlockStyle = staticCompositionLocalOf { BlockStyle.BEVEL_TACTILE }
 internal val LocalGlyphArt = staticCompositionLocalOf<LruCache<Float, BlockArt>?> { null }
+internal val LocalCrystalGlyphs = staticCompositionLocalOf<LruCache<Float, CrystalArt>?> { null }
 
 /**
  * Every style asks for tabular figures, so scores, timers and columns never jitter.
@@ -50,6 +57,8 @@ object Type {
     val label = style(11, FontWeight.Medium)
     val tiny = style(10, FontWeight.Medium)
     val mono = style(12, FontWeight.Medium, family = FontFamily.Monospace)
+    /** The BLITZ clock face. Every digit is as wide as the next. */
+    val clock = style(21, FontWeight.Bold, line = 1.0.em, family = FontFamily.Monospace)
     val monoTiny = style(10, FontWeight.Medium, family = FontFamily.Monospace)
 }
 
@@ -57,13 +66,22 @@ object Type {
 fun NullBlockTheme(settings: AppSettings, content: @Composable () -> Unit) {
     val p = settings.theme.palette
     val scheme = remember(p) {
-        darkColorScheme(
+        (if (p.isLight) lightColorScheme() else darkColorScheme()).copy(
             background = p.base, onBackground = p.text, surface = p.card, onSurface = p.text,
             primary = p.accent, onPrimary = p.ink, secondary = p.data, onSecondary = p.ink,
             error = p.danger, onError = p.ink, surfaceVariant = p.surface, onSurfaceVariant = p.subtext,
             outline = p.hairline, inverseSurface = p.raised, inverseOnSurface = p.text,
             inversePrimary = p.accent
         )
+    }
+    // A light palette needs dark clock and battery icons. Nothing outside Palette.kt has to know.
+    val view = LocalView.current
+    LaunchedEffect(view, p.isLight) {
+        val window = (view.context as? Activity)?.window ?: return@LaunchedEffect
+        with(WindowCompat.getInsetsController(window, view)) {
+            isAppearanceLightStatusBars = p.isLight
+            isAppearanceLightNavigationBars = p.isLight
+        }
     }
     // The mastery table alone has dozens of glyphs but only a few cell sizes.
     // Share their native paths, scoped to this skin and bounded across resizes.
@@ -73,11 +91,17 @@ fun NullBlockTheme(settings: AppSettings, content: @Composable () -> Unit) {
             override fun create(key: Float) = BlockArt(p, style, key)
         }
     }
+    val gems = remember(p) {
+        object : LruCache<Float, CrystalArt>(6) {
+            override fun create(key: Float) = CrystalArt(p, key)
+        }
+    }
     MaterialTheme(colorScheme = scheme) {
         CompositionLocalProvider(
             LocalPalette provides p,
             LocalBlockStyle provides style,
             LocalGlyphArt provides glyphs,
+            LocalCrystalGlyphs provides gems,
             LocalTextStyle provides Type.body.copy(color = p.text),
             LocalTextSelectionColors provides TextSelectionColors(p.accent, p.accent.copy(alpha = .35f)),
             content = content

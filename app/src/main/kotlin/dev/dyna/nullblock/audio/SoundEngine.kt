@@ -39,7 +39,9 @@ class SoundEngine(
     private val scope: CoroutineScope,
     private val enabled: Boolean = !isRobolectric
 ) {
-    private val folder = File(context.applicationContext.cacheDir, "sfx_v1")
+    private val cache = context.applicationContext.cacheDir
+    /** Renamed whenever a clip changes, so an upgrade never plays stale or missing sounds. */
+    private val folder = File(cache, "sfx_v2")
     private val clips = IntArray(Sfx.entries.size)
     private val ready = BooleanArray(Sfx.entries.size)
     private val streams = IntArray(STREAMS)
@@ -68,7 +70,10 @@ class SoundEngine(
             try {
                 val files = withContext(Dispatchers.Default) {
                     // A rapid OFF/ON may overlap the last atomic file rename.
-                    synchronized(folder) { prepare(folder) { ensureActive() } }
+                    synchronized(folder) {
+                        File(cache, "sfx_v1").deleteRecursively()
+                        prepare(folder) { ensureActive() }
+                    }
                 }
                 if (!audible || settings.value.audio == AudioVolume.OFF) return@launch
                 val created = SoundPool.Builder().setMaxStreams(STREAMS).setAudioAttributes(

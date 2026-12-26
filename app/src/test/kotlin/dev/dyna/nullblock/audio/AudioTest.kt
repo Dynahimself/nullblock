@@ -77,8 +77,21 @@ class AudioTest {
         assertEquals(Sfx.CLEAR_8, Sfx.clear(40))
     }
 
+    @Test fun cascadesClimbTheirOwnGlassScale() {
+        val notes = listOf(587.33, 659.25, 739.99, 880.0, 987.77, 1108.73, 1318.51, 1479.98)
+        for (depth in 1..8) {
+            val pcm = Synth.render(Sfx.cascade(depth))
+            assertEquals("depth $depth", depth - 1, notes.indices.maxBy { tone(pcm, notes[it]) })
+            // Marimba bars ring at 3.93 times the fundamental, glass rims at 2.76.
+            assertTrue("depth $depth", tone(pcm, notes[depth - 1] * 2.756) > 4 * tone(pcm, notes[depth - 1] * 3.93))
+        }
+        assertEquals(Sfx.CRYSTAL_CASCADE_1, Sfx.cascade(0))
+        assertEquals(Sfx.CRYSTAL_CASCADE_8, Sfx.cascade(40))
+        assertEquals("one clip per name", Sfx.entries.size, Sfx.entries.map { Synth.render(it).toList() }.toSet().size)
+    }
+
     @Test fun clipsAreWrittenOnceAndHalfWrittenOnesAreReplaced() {
-        val folder = File(temp.root, "sfx_v1")
+        val folder = File(temp.root, "sfx_v2")
         val files = SoundEngine.prepare(folder)
         assertEquals(Sfx.entries.size, files.size)
         assertEquals("no leftovers", Sfx.entries.size, folder.listFiles()!!.size)
@@ -99,7 +112,7 @@ class AudioTest {
             engine.pause()
             engine.release()
         }
-        assertFalse(File(app.cacheDir, "sfx_v1").exists())
+        assertFalse(File(app.cacheDir, "sfx_v2").exists())
         assertEquals(listOf(0f, .25f, .58f, 1f), AudioVolume.entries.map { it.gain })
     }
 
@@ -112,11 +125,14 @@ class AudioTest {
         engine.start()
         assertNull(ReflectionHelpers.getField<Any?>(engine, "loading"))
         assertNull(pool())
-        assertFalse(File(app.cacheDir, "sfx_v1").exists())
+        assertFalse(File(app.cacheDir, "sfx_v2").exists())
+        val stale = File(app.cacheDir, "sfx_v1").apply { mkdirs() }
+        File(stale, "drop.wav").writeBytes(ByteArray(100))
         settings.value = AppSettings(audio = AudioVolume.LOW)
         engine.preview(Sfx.CLEAR_3)
         pumpUntil("sound pool") { pool() != null }
-        val path = File(app.cacheDir, "sfx_v1/clear_3.wav").path
+        val path = File(app.cacheDir, "sfx_v2/clear_3.wav").path
+        assertFalse("the v1 cache is cleaned up", stale.exists())
         val sounds = shadowOf(pool()!!)
         sounds.notifyPathLoaded(path, true)
         assertTrue(sounds.wasPathPlayed(path))

@@ -17,12 +17,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -39,50 +39,64 @@ import dev.dyna.nullblock.ui.theme.Type
 import kotlin.math.roundToLong
 
 @Composable
-fun GameScreen(session: GameSession, settings: AppSettings, onSeedSheet: () -> Unit, onNewRun: () -> Unit,
-    modifier: Modifier = Modifier) {
+fun GameScreen(session: GameSession, settings: AppSettings, onGame: (ActiveGame) -> Unit, onSeedSheet: () -> Unit,
+    onNewRun: () -> Unit, modifier: Modifier = Modifier) {
     val engine = session.engine ?: return
     val hud = session.hud
-    Column(modifier.fillMaxSize().padding(horizontal = 14.dp).padding(top = 8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Segmented(playableModes, engine.info.mode, session::switchMode, Modifier.weight(1f), strong = true) { it.label }
-            IconKey(Glyph.SEED, "Seed and fairness", onSeedSheet)
-            IconKey(Glyph.RESTART, "New run", onNewRun)
-        }
+    val mode = engine.info.mode
+    Column(modifier.fillMaxSize().padding(horizontal = 14.dp).padding(top = 4.dp)) {
+        GameHeader(ActiveGame.BLOCK, onGame, onSeedSheet, onNewRun)
+        Segmented(playableModes, mode, session::switchMode, Modifier.fillMaxWidth().padding(top = 5.dp), height = 34.dp,
+            strong = true, fitted = true) { it.label }
         ScoreBlock(session, hud, settings.liveHud == LiveHudMode.MINIMAL)
         if (settings.liveHud == LiveHudMode.NERD) NerdStrip(hud, engine.info.seedCode, onSeedSheet)
-        // Drawn above its neighbours: a lifted piece may cross into the header or the Surge panel.
-        Playfield(session, settings, Modifier.fillMaxWidth().weight(1f).zIndex(1f).padding(top = 6.dp))
-        when {
-            session.report != null && session.resultsHidden -> FinishedBar(session)
-            engine.info.mode == GameMode.FLUX -> SurgePanel(session, hud)
-            session.staleDaily != null -> StaleDailyBar(session)
+        if (mode == GameMode.BLITZ) {
+            // The revision is what tells this row that another move has landed.
+            session.revision
+            BlitzBar(session, FairnessSpec.blitzBankMs, engine.lastMove.timeBonusMs, hud.moves, Modifier.padding(top = 2.dp))
         }
-        Spacer(Modifier.height(6.dp))
+        // Drawn above its neighbours: a lifted piece may cross into the header or the Surge panel.
+        Playfield(session, settings, Modifier.fillMaxWidth().weight(1f).zIndex(1f).padding(top = 4.dp))
+        when {
+            session.report != null && session.resultsHidden -> FinishedBar({ session.resultsHidden = false }, session::playAgain)
+            mode == GameMode.FLUX -> SurgePanel(session, hud)
+            mode == GameMode.ZEN -> ZenBar(engine.info.runId, when (hud.zenReliefs) {
+                0 -> "No game over in Zen"
+                1 -> "1 relief so far"
+                else -> "${hud.zenReliefs} reliefs so far"
+            }, hud.moves > 0 && session.report == null, session::forfeit)
+            session.staleDaily != null -> StaleDailyBar(session.staleDaily?.short().orEmpty(), session::playAgain)
+        }
+        Spacer(Modifier.height(5.dp))
     }
 }
 
 @Composable
 private fun ScoreBlock(session: GameSession, hud: Hud, strip: Boolean) {
-    val p = LocalPalette.current
     val beating = session.report?.newBest == true || hud.score > 0 && hud.score == session.best && hud.moves > 0
-    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f)) { RollingScore(hud.score, key = session.engine) }
+    Row(Modifier.fillMaxWidth().padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) { RollingScore(hud.score, session.engine?.info?.runId) }
         StreakBadge(hud.streak, hud.window)
     }
-    // The best score and the live figures share one line, which buys the board its height.
-    Row(Modifier.fillMaxWidth().padding(top = 5.dp, bottom = 6.dp).height(24.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(if (beating) "New best" else if (session.best > 0) "Best ${grouped(session.best)}" else "First run", style = Type.strong,
+    BestLine(session.best, beating) { if (strip) MinimalStrip(hud) }
+}
+
+/** The best score and the live figures share one line, which buys the board its height. */
+@Composable
+internal fun BestLine(best: Long, beating: Boolean, strip: @Composable () -> Unit) {
+    val p = LocalPalette.current
+    Row(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp).height(24.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(if (beating) "New best" else if (best > 0) "Best ${grouped(best)}" else "First run", style = Type.strong,
             color = if (beating) p.warning else p.subtext, modifier = Modifier.weight(1f), maxLines = 1)
-        if (strip) MinimalStrip(hud)
+        strip()
     }
 }
 
 /** Counts up for 220 ms after a change, then stops. A new run snaps instead of counting down. */
 @Composable
-private fun RollingScore(score: Long, key: Any?) {
-    val shown = remember(key) { Animatable(score.toFloat()) }
-    LaunchedEffect(key, score) {
+internal fun RollingScore(score: Long, runId: String?) {
+    val shown = remember(runId) { Animatable(score.toFloat()) }
+    LaunchedEffect(runId, score) {
         if (shown.value != score.toFloat()) shown.animateTo(score.toFloat(), tween(220, easing = LinearOutSlowInEasing))
     }
     // Float steps are exact to 16.7 million. Above that, only the settled value matters.
@@ -125,43 +139,63 @@ private fun StreakBadge(streak: Int, window: Int) {
 
 @Composable
 private fun MinimalStrip(hud: Hud) {
+    LiveStrip("OCC ${(hud.occupancy * 100 + 32) / 64}% · HOLES ${hud.holes} · AVG ${pace(hud.avgThinkMs, 1)}")
+}
+
+/** The one-line HUD, in either game. */
+@Composable
+internal fun LiveStrip(text: String) {
     val p = LocalPalette.current
     Row(
         Modifier.height(24.dp).background(p.card, RoundedCornerShape(8.dp)).padding(horizontal = 9.dp),
         verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text("OCC ${(hud.occupancy * 100 + 32) / 64}% · HOLES ${hud.holes} · AVG ${decimal(hud.avgThinkMs / 1000)}s",
-            style = Type.monoTiny.copy(fontSize = 11.sp), color = p.subtext, maxLines = 1)
-    }
+    ) { Text(text, style = stripStyle, color = p.subtext, maxLines = 1, softWrap = false) }
 }
 
+private val stripStyle = Type.monoTiny.copy(fontSize = 11.sp)
+
 @Composable
-private fun NerdStrip(hud: Hud, seed: String, onSeed: () -> Unit) {
+private fun NerdStrip(hud: Hud, seed: String, onSeed: () -> Unit) = TelemetryStrip(seed, onSeed) {
+    val p = LocalPalette.current
+    StripCell("OCC", "${hud.occupancy}/64", 1.15f)
+    StripCell("HOLES", "${hud.holes}")
+    StripCell("ROUGH", "${hud.roughness}")
+    Column(Modifier.weight(1f)) {
+        // The square is drawn: as a character it looks like a missing glyph.
+        Row(Modifier.clearAndSetSemantics { contentDescription = "MAX□" }, Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+            Text("MAX", style = Type.monoTiny, color = p.subtext, maxLines = 1)
+            Box(Modifier.size(8.dp).background(p.accent.copy(alpha = .3f), RoundedCornerShape(2.dp))
+                .border(1.dp, p.accent, RoundedCornerShape(2.dp)))
+        }
+        Text("${hud.maxSquare}×${hud.maxSquare}", style = Type.mono, color = p.text, maxLines = 1)
+    }
+    StripCell("AVG", pace(hud.avgThinkMs), 1.15f)
+}
+
+/** Every live figure in one row, with the seed at its end. */
+@Composable
+internal fun TelemetryStrip(seed: String, onSeed: () -> Unit, cells: @Composable RowScope.() -> Unit) {
     val p = LocalPalette.current
     Row(
         Modifier.fillMaxWidth().height(40.dp).clip(RoundedCornerShape(10.dp)).background(p.card)
             .border(1.dp, p.hairline, RoundedCornerShape(10.dp)).padding(start = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        val cells = listOf("OCC" to "${hud.occupancy}/64", "HOLES" to "${hud.holes}", "ROUGH" to "${hud.roughness}",
-            "MAX" to "${hud.maxSquare}×${hud.maxSquare}", "AVG" to seconds(hud.avgThinkMs))
-        for ((name, value) in cells) {
-            Column(Modifier.weight(if (name == "OCC" || name == "AVG") 1.15f else 1f)) {
-                // The square is drawn: as a character it looks like a missing glyph.
-                if (name == "MAX") Row(Modifier.clearAndSetSemantics { contentDescription = "MAX□" },
-                    Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
-                    Text(name, style = Type.monoTiny, color = p.subtext, maxLines = 1)
-                    Box(Modifier.size(8.dp).background(p.accent.copy(alpha = .3f), RoundedCornerShape(2.dp))
-                        .border(1.dp, p.accent, RoundedCornerShape(2.dp)))
-                } else Text(name, style = Type.monoTiny, color = p.subtext, maxLines = 1)
-                Text(value, style = Type.mono, color = p.text, maxLines = 1)
-            }
-        }
+        cells()
         Column(Modifier.fillMaxHeight().background(p.surface).clickable(role = Role.Button, onClickLabel = "Inspect seed",
             onClick = onSeed).padding(horizontal = 10.dp), verticalArrangement = Arrangement.Center) {
             Text("SEED", style = Type.monoTiny, color = p.subtext)
             Text(seed.take(7) + "…", style = Type.mono, color = p.accent, maxLines = 1)
         }
+    }
+}
+
+@Composable
+internal fun RowScope.StripCell(name: String, value: String, weight: Float = 1f, tint: Color? = null) {
+    val p = LocalPalette.current
+    Column(Modifier.weight(weight)) {
+        Text(name, style = Type.monoTiny, color = p.subtext, maxLines = 1, softWrap = false)
+        Text(value, style = Type.mono, color = tint ?: p.text, maxLines = 1, softWrap = false)
     }
 }
 
@@ -172,14 +206,14 @@ private fun NerdStrip(hud: Hud, seed: String, onSeed: () -> Unit) {
 private fun SurgePanel(session: GameSession, hud: Hud) {
     val p = LocalPalette.current
     val aiming = session.targeting
-    Column(Modifier.fillMaxWidth().padding(top = 5.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         when {
             aiming != Targeting.NONE -> StatusLine(
                 if (aiming == Targeting.ROTATE) "Tap a piece to rotate 90°"
                 else "Tap a ${if (session.purgeAxis == Axis.ROW) "row" else "column"} to aim. " +
                     "${session.fill(session.purgeAxis, session.purgeIndex)} blocks here",
                 p.wash(p.accent, .18f), p.text) {
-                SmallPill("CANCEL") { session.aim(Targeting.NONE) }
+                SmallPill("CANCEL", { session.aim(Targeting.NONE) })
             }
             hud.rescue -> StatusLine("BOARD LOCKED — USE SURGE RESCUE", p.danger, p.ink) {
                 SmallPill("FORFEIT", session::forfeit)
@@ -227,29 +261,22 @@ private fun AbilityKey(name: String, ability: Ability, icon: Glyph, ready: Boole
         tint = if (armed) p.accent else tint)
 }
 
-@Composable
-private fun StatusLine(text: String, fill: androidx.compose.ui.graphics.Color, ink: androidx.compose.ui.graphics.Color,
-    action: @Composable () -> Unit) {
-    Row(Modifier.fillMaxWidth().height(32.dp).background(fill, RoundedCornerShape(9.dp)).padding(start = 11.dp, end = 3.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Text(text, style = Type.key, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f))
-        action()
-    }
-}
+private val notches = Notches(Ability.ROTATE.cost, Ability.REROLL.cost, Ability.PURGE.cost)
 
-@Composable
-private fun SmallPill(text: String, onClick: () -> Unit) {
-    val p = LocalPalette.current
-    Box(Modifier.height(26.dp).clip(RoundedCornerShape(7.dp)).background(p.crust)
-        .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 11.dp), contentAlignment = Alignment.Center) {
-        Text(text, style = Type.key, color = p.text)
-    }
-}
+/** What each ability costs. A stable type, so a move that leaves the charge alone skips the gauge. */
+@Immutable
+internal class Notches(vararg val costs: Int)
 
-/** Twenty five-point segments with notches where each ability becomes affordable. */
 @Composable
 private fun SurgeMeter(charge: Int) {
+    val p = LocalPalette.current
+    SurgeGauge(charge, notches, if (charge >= Ability.PURGE.cost) p.blocks[2]
+        else if (charge >= Ability.REROLL.cost) p.blocks[5] else if (charge >= Ability.ROTATE.cost) p.blocks[0] else p.subtext)
+}
+
+/** Twenty five-point segments with a notch at each of [notches], where an ability becomes affordable. */
+@Composable
+internal fun SurgeGauge(charge: Int, notches: Notches, tint: Color) {
     val p = LocalPalette.current
     Canvas(Modifier.fillMaxWidth().height(17.dp).clearAndSetSemantics { contentDescription = "Surge $charge of 100" }) {
         val gap = 2.dp.toPx()
@@ -258,18 +285,13 @@ private fun SurgeMeter(charge: Int) {
         val corner = CornerRadius(2.5.dp.toPx())
         for (i in 0 until 20) {
             val x = i * (w + gap)
-            drawRoundRect(p.crust, Offset(x, 0f), Size(w, bar), corner)
             drawRoundRect(p.surface, Offset(x, 0f), Size(w, bar), corner)
             val part = ((charge - i * 5) / 5f).coerceIn(0f, 1f)
-            if (part > 0f) {
-                val tint = if (charge >= Ability.PURGE.cost) p.blocks[2] else if (charge >= Ability.REROLL.cost) p.blocks[5]
-                    else if (charge >= Ability.ROTATE.cost) p.blocks[0] else p.subtext
-                drawRoundRect(tint, Offset(x, 0f), Size(w * part, bar), corner)
-            }
+            if (part > 0f) drawRoundRect(tint, Offset(x, 0f), Size(w * part, bar), corner)
         }
-        for (ability in Ability.entries) {
-            val x = ability.cost / 5 * (w + gap) - gap / 2
-            val on = charge >= ability.cost
+        for (cost in notches.costs) {
+            val x = cost / 5 * (w + gap) - gap / 2
+            val on = charge >= cost
             drawLine(if (on) p.text else p.faint, Offset(x, -1.dp.toPx()), Offset(x, size.height - 2.dp.toPx()), 2.dp.toPx())
             drawCircle(if (on) p.text else p.faint, 2.5.dp.toPx(), Offset(x, size.height - 2.5.dp.toPx()))
         }
@@ -279,21 +301,20 @@ private fun SurgeMeter(charge: Int) {
 // Terminal and calendar bars
 
 @Composable
-private fun FinishedBar(session: GameSession) {
-    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        KeyButton("RESULTS", { session.resultsHidden = false }, Modifier.weight(1f))
-        KeyButton("PLAY AGAIN", session::playAgain, Modifier.weight(1f), KeyTone.PRIMARY)
+internal fun FinishedBar(onResults: () -> Unit, onPlayAgain: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        KeyButton("RESULTS", onResults, Modifier.weight(1f))
+        KeyButton("PLAY AGAIN", onPlayAgain, Modifier.weight(1f), KeyTone.PRIMARY)
     }
 }
 
 @Composable
-private fun StaleDailyBar(session: GameSession) {
+internal fun StaleDailyBar(day: String, onPlayToday: () -> Unit) {
     val p = LocalPalette.current
-    val date = session.staleDaily ?: return
-    Row(Modifier.fillMaxWidth().padding(top = 8.dp).background(p.card, RoundedCornerShape(12.dp))
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp).background(p.card, RoundedCornerShape(12.dp))
         .padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("This is the ${date.short()} daily. A new one is ready.", style = Type.body, color = p.subtext,
+        Text("This is the $day daily. A new one is ready.", style = Type.body, color = p.subtext,
             modifier = Modifier.weight(1f))
-        KeyButton("PLAY TODAY", session::playAgain, tone = KeyTone.PRIMARY, height = 42.dp)
+        KeyButton("PLAY TODAY", onPlayToday, tone = KeyTone.PRIMARY, height = 42.dp)
     }
 }

@@ -2,7 +2,6 @@ package dev.dyna.nullblock.ui.game
 
 import android.content.Context
 import android.os.SystemClock
-import android.util.Log
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -23,12 +22,9 @@ import dev.dyna.nullblock.telemetry.MoveAnalyzer
 import dev.dyna.nullblock.telemetry.MoveTiming
 import dev.dyna.nullblock.telemetry.RunPace
 import dev.dyna.nullblock.telemetry.RunSummaryItem
-import kotlinx.coroutines.CancellationException
+import dev.dyna.nullblock.ui.LiveSession
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 /** Header and live-strip figures, rebuilt once per action. */
@@ -36,13 +32,15 @@ import java.time.LocalDate
 data class Hud(
     val score: Long = 0, val moves: Int = 0, val streak: Int = 0, val window: Int = 0, val charge: Int = 0,
     val rescue: Boolean = false, val occupancy: Int = 0, val holes: Int = 0, val roughness: Int = 0,
-    val maxSquare: Int = 0, val avgThinkMs: Double = 0.0
+    val maxSquare: Int = 0, val avgThinkMs: Double = 0.0, val zenReliefs: Int = 0
 )
 
+/** [killer] is the first piece that did not fit. Only a run that ended for lack of space has one. */
 @Immutable
 data class RunReport(
     val info: RunInfo, val score: Long, val best: Long, val newBest: Boolean, val moves: Int, val lines: Int,
-    val peakStreak: Int, val avgThinkMs: Double, val missedClears: Int, val activeMs: Long, val killer: TrayPiece
+    val peakStreak: Int, val avgThinkMs: Double, val missedClears: Int, val activeMs: Long, val reason: DeathReason,
+    val zenReliefs: Int, val killer: TrayPiece?
 )
 
 enum class Targeting { NONE, ROTATE, PURGE }
@@ -64,12 +62,12 @@ class ModeMemory(context: Context) {
 class GameSession(
     private val telemetry: TelemetryRepository,
     private val settings: StateFlow<AppSettings>,
-    private val feedback: GameFeedback,
+    feedback: GameFeedback,
     private val memory: ModeMemory,
-    private val scope: CoroutineScope,
-    private val clock: () -> Long = SystemClock::elapsedRealtime,
+    scope: CoroutineScope,
+    clock: () -> Long = SystemClock::elapsedRealtime,
     private val today: () -> LocalDate = LocalDate::now
-) {
+) : LiveSession(scope, feedback, clock) {
     val fx = FxPlaybackController(feedback)
     var engine by mutableStateOf<GameEngine?>(null)
         private set
@@ -90,19 +88,6 @@ class GameSession(
         private set
     var purgeIndex by mutableIntStateOf(0)
         private set
-    /** One-line problem for the snackbar. Set back to null once shown. */
-    var notice by mutableStateOf<String?>(null)
-    /** The board is on screen in a resumed activity. Clocks run only while this holds. */
-    var active by mutableStateOf(false)
-        private set
-    private var transitions by mutableIntStateOf(0)
-    val busy get() = transitions > 0
-
-    private var tail: Job? = null
-    private var resumed = false
-    private var visible = true
-    private var activeSince = 0L
-    private var thinkAnchor = 0L
     private var dragStart = 0L
     private var pace = RunPace(0, 0, 0)
     private var bestBefore = 0L
@@ -118,62 +103,31 @@ class GameSession(
         if (engine == null && !busy) transition { open(memory.mode) }
     }
 
-    fun setResumed(value: Boolean) {
-        resumed = value
-        refreshActive()
-    }
+    override val countdownMs: Long get() = engine?.takeIf { it.death == null }?.blitzRemainingMs ?: 0L
+    override val clockFaceMs: Long get() = engine?.blitzRemainingMs ?: 0L
 
-    /** False while another tab or a full sheet covers the board. */
-    fun setVisible(value: Boolean) {
-        visible = value
-        refreshActive()
-    }
-
-    private fun refreshActive() {
-        val next = resumed && visible
-        if (next == active) return
-        if (next) {
-            active = true
-            activeSince = clock()
-            thinkAnchor = activeSince
-        } else {
-            bankTime()
-            active = false
-            checkpoint()
-        }
-    }
-
-    private fun bankTime() {
-        if (!active) return
-        val now = clock()
-        val elapsed = (now - activeSince).coerceAtLeast(0)
-        activeSince = now
+    override fun advance(elapsedMs: Long) {
         val game = engine?.takeIf { it.death == null } ?: return
-        game.advanceActiveTime(elapsed)
+        game.advanceActiveTime(elapsedMs)
         // A Blitz clock runs out between actions, so the ending is found here and not by a move.
         if (game.death != null) finish(game)
     }
 
+    override fun onHidden() = fx.cancel()
+
     private fun finish(game: GameEngine) {
         targeting = Targeting.NONE
         watch(telemetry.checkpoint(game))
-        feedback.play(Sfx.GAME_OVER)
-        feedback.play(Haptic.GAME_OVER)
+        // Leaving a Zen run is a choice, not a defeat, so it does not sound like one.
+        val chosen = game.info.mode == GameMode.ZEN
+        feedback.play(if (chosen) Sfx.ZEN_RELIEF else Sfx.GAME_OVER)
+        feedback.play(if (chosen) Haptic.CLEAR else Haptic.GAME_OVER)
         refresh()
     }
 
-    fun checkpoint() {
+    override fun checkpoint() {
         bankTime()
         engine?.let { watch(telemetry.checkpoint(it)) }
-    }
-
-    private fun watch(receipt: Deferred<Unit>) {
-        receipt.invokeOnCompletion { failure ->
-            if (failure != null) scope.launch {
-                Log.e("NullBlock", "Telemetry write failed", failure)
-                notice = "This run could not be saved. Restart the app to keep recording."
-            }
-        }
     }
 
     // Runs
@@ -181,6 +135,7 @@ class GameSession(
     fun switchMode(next: GameMode) {
         if (engine?.info?.mode == next || busy) return
         targeting = Targeting.NONE
+        fx.cancel()
         transition {
             checkpoint()
             open(next)
@@ -201,6 +156,7 @@ class GameSession(
     fun startRun(info: RunInfo) {
         if (busy) return
         targeting = Targeting.NONE
+        fx.cancel()
         transition {
             checkpoint()
             val previous = engine?.takeIf { it.info.mode == info.mode } ?: saved(info.mode)
@@ -216,6 +172,7 @@ class GameSession(
     fun resetAll(done: (Boolean) -> Unit) {
         val next = mode
         targeting = Targeting.NONE
+        fx.cancel()
         transition {
             engine = null
             report = null
@@ -223,29 +180,6 @@ class GameSession(
             open(next)
             done(ok)
         }
-    }
-
-    private fun transition(block: suspend () -> Unit) {
-        val previous = tail
-        transitions++
-        tail = scope.launch {
-            try {
-                previous?.join()
-                block()
-            } finally {
-                transitions--
-            }
-        }
-    }
-
-    private suspend fun <T> attempt(message: String, block: suspend () -> T): T? = try {
-        block()
-    } catch (ex: CancellationException) {
-        throw ex
-    } catch (ex: Exception) {
-        Log.e("NullBlock", message, ex)
-        notice = message
-        null
     }
 
     private suspend fun saved(mode: GameMode): GameEngine? =
@@ -265,14 +199,14 @@ class GameSession(
     private suspend fun adopt(game: GameEngine, history: RunPace) {
         bestBefore = attempt("Best score is unavailable.") { telemetry.bestScore(game.info.mode) } ?: 0L
         best = maxOf(bestBefore, game.score)
+        fx.cancel()
         engine = game
         pace = history
         report = null
         resultsHidden = false
         targeting = Targeting.NONE
         memory.mode = game.info.mode
-        activeSince = clock()
-        thinkAnchor = activeSince
+        restartClock()
         refresh()
     }
 
@@ -314,7 +248,8 @@ class GameSession(
         thinkAnchor = now
         val refilled = game.piece(slot) != null
         fx.play(settings.value.fxIntensity, before and game.board.mask.bits.inv(), move.lines, game.events,
-            move.perfect, game.comboStreak, move.points, if (refilled) 7 else 0, game.death != null)
+            move.perfect, game.comboStreak, move.points, if (refilled) 7 else 0, game.death != null,
+            move.reliefLines, move.reliefCells)
         refresh()
         return true
     }
@@ -415,15 +350,17 @@ class GameSession(
         MoveAnalyzer.analyze(game.board.mask, game.board.mask, PieceCatalog.dealt[0], 0, metrics)
         hud = Hud(game.score, game.moves, game.comboStreak, game.streakMovesRemaining, game.charge,
             game.isSurgeRescueRequired, metrics.occupancyCount, metrics.isolatedHoles, metrics.surfaceRoughness,
-            metrics.maxEmptySquare, pace.avgThinkMs)
+            metrics.maxEmptySquare, pace.avgThinkMs, game.zenReliefs)
         best = maxOf(best, game.score)
         val death = game.death
         if (death != null && report == null) {
             val totals = game.snapshot().totals
             report = RunReport(game.info, game.score, bestBefore, game.score > bestBefore, game.moves, totals.lines,
-                totals.maxStreak, pace.avgThinkMs, pace.missedClears, game.activePlayMs, death.blocked.first())
+                totals.maxStreak, pace.avgThinkMs, pace.missedClears, game.activePlayMs, death.reason, game.zenReliefs,
+                death.blocked.firstOrNull().takeIf { death.reason == DeathReason.NO_SPACE })
         }
         revision++
+        syncClock()
     }
 
     companion object {

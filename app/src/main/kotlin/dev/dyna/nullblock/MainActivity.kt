@@ -14,9 +14,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Every palette is dark, so the bars always want light icons.
+        // The theme flips the icon colour again if the palette is ever a light one.
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
-        graph.session.start()
+        graph.start()
         setContent { NullBlockRoot(graph) }
     }
 
@@ -28,12 +28,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        graph.session.setResumed(true)
+        graph.setResumed(true)
     }
 
     override fun onPause() {
         // Banks foreground time and checkpoints.
-        graph.session.setResumed(false)
+        graph.setResumed(false)
         super.onPause()
     }
 

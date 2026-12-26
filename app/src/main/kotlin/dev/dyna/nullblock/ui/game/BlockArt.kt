@@ -10,14 +10,12 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import dev.dyna.nullblock.data.BlockStyle
@@ -59,12 +57,7 @@ class BlockArt(val palette: Palette, val style: BlockStyle, val cell: Float) {
     private val fractureDark = Stroke(b * .1f, cap = StrokeCap.Butt, join = StrokeJoin.Miter)
     private val fractureLight = Stroke(b * .03f, cap = StrokeCap.Butt, join = StrokeJoin.Miter)
 
-    private val plate = lerp(palette.crust, Color.Black, .25f)
-    private val nova = Color(0xFFFFE08A)
-    private val prism = Color(0xFF8BE9FF)
-    private val amp = Color(0xFFFFA8F0)
-    private val steel = Color(0xFFD3DAEA)
-    private val steelDark = Color(0xFF55607A)
+    private val plate = palette.plate
 
     private fun at(x: Float, y: Float) = Offset(gap + b * x, gap + b * y)
     private fun Path.poly(vararg p: Float) {
@@ -196,24 +189,24 @@ class BlockArt(val palette: Palette, val style: BlockStyle, val cell: Float) {
 
     private fun DrawScope.novaMark(alpha: Float) {
         drawCircle(plate, b * .4f, at(.5f, .5f), alpha * .94f)
-        drawPath(star, nova, alpha)
-        drawCircle(Color.White, b * .085f, at(.5f, .5f), alpha)
+        drawPath(star, palette.nova, alpha)
+        drawCircle(palette.specular, b * .085f, at(.5f, .5f), alpha)
     }
 
     private fun DrawScope.prismMark(alpha: Float) {
         drawRoundRect(plate, at(.36f, .0f), Size(b * .28f, b), CornerRadius(b * .06f), alpha = alpha * .94f)
         drawRoundRect(plate, at(0f, .36f), Size(b, b * .28f), CornerRadius(b * .06f), alpha = alpha * .94f)
         drawCircle(plate, b * .32f, at(.5f, .5f), alpha * .94f)
-        drawPath(beams, prism, alpha, glyph)
-        drawPath(diamond, prism, alpha * .3f)
-        drawPath(diamond, prism, alpha, glyph)
-        drawCircle(Color.White, b * .07f, at(.5f, .5f), alpha)
+        drawPath(beams, palette.prism, alpha, glyph)
+        drawPath(diamond, palette.prism, alpha * .3f)
+        drawPath(diamond, palette.prism, alpha, glyph)
+        drawCircle(palette.specular, b * .07f, at(.5f, .5f), alpha)
     }
 
     private fun DrawScope.ampMark(alpha: Float) {
         drawPath(crystal, plate, alpha * .95f)
-        drawPath(crystal, amp, alpha, fine)
-        drawPath(timesTwo, amp, alpha, glyph)
+        drawPath(crystal, palette.amp, alpha, fine)
+        drawPath(timesTwo, palette.amp, alpha, glyph)
     }
 
     /** The badge alone, for the moment it leaves its tile. */
@@ -227,18 +220,18 @@ class BlockArt(val palette: Palette, val style: BlockStyle, val cell: Float) {
     private fun DrawScope.armorMark(hp: Int, alpha: Float) {
         val whole = hp >= 2
         drawPath(chamfer, plate, alpha * if (whole) .62f else .34f)
-        drawPath(chamfer, steelDark, alpha, armorBand)
-        drawPath(chamfer, steel, alpha * if (whole) 1f else .6f, if (whole) glyph else fine)
+        drawPath(chamfer, palette.iron, alpha, armorBand)
+        drawPath(chamfer, palette.steel, alpha * if (whole) 1f else .6f, if (whole) glyph else fine)
         if (whole) {
             drawPath(chamfer, plate, alpha * .5f, armorLine)
             for (i in 0..3) {
                 val p = at(if (i % 2 == 0) .31f else .69f, if (i < 2) .31f else .69f)
-                drawCircle(steel, b * .055f, p, alpha)
+                drawCircle(palette.steel, b * .055f, p, alpha)
             }
-            drawRoundRect(steel, at(.42f, .42f), Size(b * .16f, b * .16f), CornerRadius(b * .03f), alpha = alpha)
+            drawRoundRect(palette.steel, at(.42f, .42f), Size(b * .16f, b * .16f), CornerRadius(b * .03f), alpha = alpha)
         } else {
             drawPath(fracture, plate, alpha, fractureDark)
-            drawPath(fracture, Color.White, alpha * .85f, fractureLight)
+            drawPath(fracture, palette.specular, alpha * .85f, fractureLight)
         }
     }
 

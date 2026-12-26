@@ -255,6 +255,46 @@ class SessionTest : GraphTest() {
         g.assertTimedOutOnce(game)
     }
 
+    @Test fun everyEndingReportsItsReason() {
+        val g = graph("endings")
+        g.move()
+        g.session.forfeit()
+        with(g.session.report!!) {
+            assertEquals(DeathReason.FORFEIT, reason)
+            assertNull(killer)
+            assertEquals(0, zenReliefs)
+        }
+
+        g.session.replay(RunInfo(GameMode.PURE, 8))
+        g.settle()
+        val careless = Bot(1, .0)
+        while (g.session.report == null) {
+            val (slot, at) = careless.choose(g.session.engine!!)!!
+            assertNotNull(g.session.grab(slot))
+            assertTrue(g.session.drop(slot, at / 8, at % 8, 0))
+        }
+        with(g.session.report!!) {
+            assertEquals(DeathReason.NO_SPACE, reason)
+            assertEquals(g.session.engine!!.death!!.blocked.first(), killer)
+        }
+
+        g.session.replay(RunInfo(GameMode.ZEN, 8))
+        g.settle()
+        while (g.session.hud.zenReliefs == 0) {
+            val (slot, at) = careless.choose(g.session.engine!!)!!
+            assertNotNull(g.session.grab(slot))
+            assertTrue(g.session.drop(slot, at / 8, at % 8, 0))
+        }
+        assertNull("Zen never ends by itself", g.session.report)
+        g.session.forfeit()
+        with(g.session.report!!) {
+            assertEquals(DeathReason.FORFEIT, reason)
+            assertEquals(1, zenReliefs)
+            assertNull(killer)
+        }
+        assertNull(g.session.notice)
+    }
+
     @Test fun seedFieldAcceptsPastesAndRejectsHalfCodes() {
         val code = SeedCode.encode(seedOf(77))
         assertEquals(code, formatSeed(code))

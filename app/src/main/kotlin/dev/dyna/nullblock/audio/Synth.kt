@@ -13,11 +13,19 @@ import kotlin.math.tanh
 enum class Sfx {
     PICKUP, GRID_TICK, DROP,
     CLEAR_1, CLEAR_2, CLEAR_3, CLEAR_4, CLEAR_5, CLEAR_6, CLEAR_7, CLEAR_8,
-    NOVA_BOOM, PRISM_LASER, ARMOR_CRACK, ARMOR_SHATTER, AMP_CHIME, PERFECT_CLEAR, ABILITY_USE, GAME_OVER;
+    NOVA_BOOM, PRISM_LASER, ARMOR_CRACK, ARMOR_SHATTER, AMP_CHIME, PERFECT_CLEAR, ABILITY_USE, GAME_OVER,
+    ZEN_RELIEF, BLITZ_TICK_LOW,
+    CRYSTAL_SWAP, CRYSTAL_INVALID,
+    CRYSTAL_CASCADE_1, CRYSTAL_CASCADE_2, CRYSTAL_CASCADE_3, CRYSTAL_CASCADE_4,
+    CRYSTAL_CASCADE_5, CRYSTAL_CASCADE_6, CRYSTAL_CASCADE_7, CRYSTAL_CASCADE_8,
+    CRYSTAL_BEAM, CRYSTAL_NOVA, CRYSTAL_PRISM, CRYSTAL_MEGA, CRYSTAL_SHUFFLE;
 
     companion object {
         /** Step 1 is the first clear of a streak. The scale holds at its top note. */
         fun clear(step: Int): Sfx = entries[CLEAR_1.ordinal + (step - 1).coerceIn(0, 7)]
+
+        /** Depth 1 is the player's own match. The chain holds at its top note. */
+        fun cascade(depth: Int): Sfx = entries[CRYSTAL_CASCADE_1.ordinal + (depth - 1).coerceIn(0, 7)]
     }
 }
 
@@ -31,6 +39,8 @@ internal object Synth {
 
     /** C major pentatonic from C5. Eight steps climb a tenth without a sour interval. */
     private val scale = doubleArrayOf(523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.51)
+    /** D lydian without its fourth and seventh neighbours. Brighter than the block scale and never in its key. */
+    private val glassScale = doubleArrayOf(587.33, 659.25, 739.99, 880.0, 987.77, 1108.73, 1318.51, 1479.98)
 
     fun render(sfx: Sfx): ShortArray = when (sfx) {
         Sfx.PICKUP -> clip(34, .42) { t, n ->
@@ -82,6 +92,58 @@ internal object Synth {
         Sfx.GAME_OVER -> clip(920, .56) { t, _ ->
             bell(329.63, t) + .9 * bell(261.63, t - .17) + .95 * bell(174.61, t - .34)
         }
+        // Swells instead of striking: the board exhales.
+        Sfx.ZEN_RELIEF -> clip(1250, .4) { t, _ ->
+            var sum = 0.0
+            for ((i, f) in doubleArrayOf(174.61, 261.63, 329.63, 392.0, 523.25).withIndex()) {
+                val at = t - i * .07
+                if (at > 0) sum += sin(TAU * f * at) * (1 + .12 * sin(TAU * 4.5 * at)) * min(1.0, at / .19) *
+                    decay(at, .42) * (1 - i * .12)
+            }
+            sum
+        }
+        Sfx.BLITZ_TICK_LOW -> clip(70, .3) { t, _ ->
+            sin(TAU * 1240 * t) * decay(t, .008) + .6 * sin(TAU * 410 * t) * decay(t, .014)
+        }
+        Sfx.CRYSTAL_SWAP -> clip(120, .34) { t, n ->
+            val slide = 1180 * t + 5200 * t * t
+            sin(TAU * slide) * sin(PI * min(1.0, t / .085)) * .55 + .08 * n * decay(abs(t - .03), .02) +
+                .8 * glass(2093.0, t - .062) * decay(t - .062, .02)
+        }
+        Sfx.CRYSTAL_INVALID -> clip(210, .56) { t, n -> thud(t, n) + .8 * thud(t - .095, n) }
+        in Sfx.CRYSTAL_CASCADE_1..Sfx.CRYSTAL_CASCADE_8 -> {
+            val f = glassScale[sfx.ordinal - Sfx.CRYSTAL_CASCADE_1.ordinal]
+            clip(560, .56) { t, n -> glass(f, t) + .3 * glass(f * 1.5, t - .045) + .04 * n * decay(t, .0025) }
+        }
+        Sfx.CRYSTAL_BEAM -> clip(340, .42) { t, _ ->
+            val phase = 1050 * t + 2400 * (t - .09 * (1 - exp(-t / .09)))
+            (sin(TAU * phase) + .5 * sin(TAU * phase * 1.5) + .28 * sin(TAU * phase * 2.51)) *
+                min(1.0, t / .02) * decay(t, .1)
+        }
+        Sfx.CRYSTAL_NOVA -> clip(640, .82) { t, n ->
+            val sweep = 40 * t + 120 * .05 * (1 - exp(-t / .05))
+            var sum = 1.5 * tanh(1.6 * sin(TAU * sweep)) * decay(t, .14) + .3 * n * decay(t, .012)
+            for (i in 0..5) sum += .26 * glass(1760.0 * 1.26.pow(i * 5 % 6), t - .03 - i * .034)
+            sum
+        }
+        Sfx.CRYSTAL_PRISM -> clip(760, .5) { t, _ ->
+            var sum = 0.0
+            for (i in 0..7) sum += glass(glassScale[i] * 2, t - i * .036) * (1 - i * .055)
+            sum + .35 * sin(TAU * 293.66 * t) * min(1.0, t / .05) * decay(t, .26)
+        }
+        Sfx.CRYSTAL_MEGA -> clip(1420, .8) { t, _ ->
+            var sum = 1.1 * sin(TAU * (73.42 * t + 60 * .06 * (1 - exp(-t / .06)))) * min(1.0, t / .01) * decay(t, .42)
+            for ((i, f) in doubleArrayOf(293.66, 440.0, 587.33, 739.99, 1108.73, 1318.51).withIndex()) {
+                sum += .62 * bell(f, t - i * .03) * (1 - i * .08)
+            }
+            for (i in 0..3) sum += .2 * glass(1479.98 * 1.335.pow(i), t - .2 - i * .05)
+            sum
+        }
+        Sfx.CRYSTAL_SHUFFLE -> clip(520, .46) { t, n ->
+            var sum = .05 * n * decay(abs(t - .16), .12)
+            for (i in 0..12) sum += glass(1320.0 * 1.122.pow(i * 7 % 13), t - i * .029) * decay(t - i * .029, .045)
+            sum
+        }
         else -> error("Unhandled $sfx")
     }
 
@@ -120,6 +182,16 @@ internal object Synth {
         val attack = min(1.0, t / .006)
         attack * (sin(TAU * f * t) * decay(t, .3) + .32 * sin(TAU * f * 2.003 * t) * decay(t, .17) +
             .12 * sin(TAU * f * 3.01 * t) * decay(t, .09))
+    }
+
+    /** A struck glass rim: a slow beating pair with sparse, stretched overtones and no wooden knock. */
+    private fun glass(f: Double, t: Double): Double = if (t < 0) 0.0 else {
+        min(1.0, t / .0025) * (sin(TAU * f * t) * decay(t, .19) + .42 * sin(TAU * f * 1.0045 * t) * decay(t, .26) +
+            .3 * sin(TAU * f * 2.756 * t) * decay(t, .085) + .14 * sin(TAU * f * 5.404 * t) * decay(t, .03))
+    }
+
+    private fun thud(t: Double, n: Double): Double = if (t < 0) 0.0 else {
+        sin(TAU * (88 * t + 70 * .018 * (1 - exp(-t / .018)))) * decay(t, .034) + .1 * n * decay(t, .003)
     }
 
     private fun metal(f: Double, t: Double, tau: Double): Double = if (t < 0) 0.0 else {

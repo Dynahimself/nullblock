@@ -11,6 +11,10 @@ import dev.dyna.nullblock.data.CrystalTelemetryRepository
 import dev.dyna.nullblock.data.NullBlockDatabase
 import dev.dyna.nullblock.data.SettingsRepository
 import dev.dyna.nullblock.data.TelemetryRepository
+import dev.dyna.nullblock.ui.ActiveGame
+import dev.dyna.nullblock.ui.GameMemory
+import dev.dyna.nullblock.ui.crystal.CrystalModeMemory
+import dev.dyna.nullblock.ui.crystal.CrystalSession
 import dev.dyna.nullblock.ui.game.GameSession
 import dev.dyna.nullblock.ui.game.ModeMemory
 import kotlinx.coroutines.CoroutineScope
@@ -37,7 +41,39 @@ class AppGraph(
     val sound = SoundEngine(context, settings.settings, scope)
     val haptics = HapticEngine(context, settings.settings)
     val feedback: GameFeedback = feedback ?: DeviceFeedback(sound, haptics)
+    val games = GameMemory(context)
     val session = GameSession(telemetry, settings.settings, this.feedback, ModeMemory(context), scope, clock)
+    val crystalSession = CrystalSession(crystalTelemetry, settings.settings, this.feedback, CrystalModeMemory(context), scope, clock)
+
+    init {
+        show(games.game)
+    }
+
+    fun start() {
+        session.start()
+        crystalSession.start()
+    }
+
+    fun setResumed(value: Boolean) {
+        session.setResumed(value)
+        crystalSession.setResumed(value)
+    }
+
+    /**
+     * The one board on screen, or null while a page or sheet covers it. The old board banks its time
+     * and stops before the new one starts, so at most one clock ever runs.
+     */
+    fun show(game: ActiveGame?) {
+        if (game != ActiveGame.BLOCK) session.setVisible(false)
+        if (game != ActiveGame.CRYSTAL) crystalSession.setVisible(false)
+        if (game == ActiveGame.BLOCK) session.setVisible(true)
+        if (game == ActiveGame.CRYSTAL) crystalSession.setVisible(true)
+    }
+
+    /** Wipes both games. [done] hears true only when nothing at all is left. */
+    fun resetAll(done: (Boolean) -> Unit) = session.resetAll { block ->
+        crystalSession.resetAll { crystal -> done(block && crystal) }
+    }
 
     /** For short-lived hosts such as the screenshot harness. Activities share the live graph. */
     internal suspend fun close() {

@@ -2,6 +2,7 @@ package dev.dyna.nullblock.ui
 
 import android.view.MotionEvent
 import dev.dyna.nullblock.AppGraph
+import dev.dyna.nullblock.audio.Sfx
 import dev.dyna.nullblock.data.*
 import dev.dyna.nullblock.engine.*
 import dev.dyna.nullblock.engine.SpecialTileType.*
@@ -260,6 +261,7 @@ class ScreensTest : GraphTest() {
             pumpUntil("the replay") { !graph.session.busy && graph.session.engine?.moves == 0 }
             idle(300)
             assertEquals(run.mode, graph.session.engine!!.info.mode)
+            assertEquals(ActiveGame.BLOCK, graph.games.game)
             assertEquals(run.seedCode, SeedCode.encode(graph.session.engine!!.info.seed))
             assertTrue(shows("Board, "))
         }
@@ -269,6 +271,7 @@ class ScreensTest : GraphTest() {
         val graph = testGraph("settings")
         runBlocking { graph.telemetry.checkpoint(GameEngine(RunInfo(GameMode.PURE, seedOf(42)))).await() }
         open(graph) {
+            assertTrue("no average before the first move", shows("AVG –"))
             click("New run")
             idle(400)
             assertTrue(shows("START RANDOM SEED"))
@@ -281,12 +284,21 @@ class ScreensTest : GraphTest() {
             click("Close")
             click("SETTINGS")
             idle(300)
+            for (text in listOf("Block FX", "Crystal FX", "Off", "Subtle", "Rich", "Hyper")) assertTrue(text, shows(text))
+            for (next in CrystalFxDensity.entries) {
+                clickBeside("Crystal FX", next.name.lowercase().replaceFirstChar { it.uppercase() })
+                assertEquals(next, graph.settings.settings.value.crystalFx)
+            }
+            clickBeside("Crystal FX", "Rich")
             png("settings")
             drag(540f, 1900f, 540f, 300f)
             touch(MotionEvent.ACTION_UP, 540f, 300f)
             idle(1200)
             assertTrue(shows("RESET ALL STATS"))
             png("extra_settings_data")
+            click("RESET ALL STATS")
+            assertTrue(shows("both Block and Crystal, in all 10 modes"))
+            click("CANCEL")
             click("Nord")
             click("Wire")
             click("High")
@@ -295,6 +307,124 @@ class ScreensTest : GraphTest() {
                 assertEquals(AppTheme.NORD_SLATE, theme)
                 assertEquals(BlockStyle.NEON_WIRE, blockStyle)
             }
+        }
+    }
+
+    /** Plays [mode] until [wanted] has just happened, and saves the board one move before it. */
+    private fun brink(graph: AppGraph, mode: GameMode, care: Double, wanted: (GameEngine) -> Boolean): Bot {
+        for (seed in 1L..200L) {
+            val game = GameEngine(RunInfo(mode, seedOf(seed)))
+            val bot = Bot(seed.toInt(), care)
+            // The same pace playExactly will keep, so a Blitz clock agrees too.
+            val clock = Bot(99, 1.0)
+            while (game.death == null && game.moves < 160) {
+                val (slot, at) = bot.choose(game) ?: break
+                val timing = clock.timing(game, 0)
+                game.advanceActiveTime(timing.thinkMs + timing.dragMs)
+                if (game.death != null) break
+                game.place(slot, at / 8, at % 8)
+                if (wanted(game)) return Bot(seed.toInt(), care).apply {
+                    playExactly(graph, GameEngine(RunInfo(mode, seedOf(seed))), game.moves - 1)
+                }
+            }
+        }
+        error("No such moment")
+    }
+
+    @Test fun blitzClock() {
+        val feedback = RecordingFeedback()
+        val graph = testGraph("blitzshot", feedback)
+        history(graph, GameMode.BLITZ, 2)
+        val bot = brink(graph, GameMode.BLITZ, .95) { it.moves in 12..30 && it.lastMove.lines.count >= 2 &&
+            it.lastMove.timeBonusMs > 0 && it.board.mask.bits.countOneBits() in 20..34 }
+        ModeMemory(RuntimeEnvironment.getApplication()).mode = GameMode.BLITZ
+        open(graph) {
+            for (text in listOf("BLOCK", "CRYSTAL", "PURE", "DAILY", "FLUX", "ZEN", "BLITZ", "seconds left")) assertTrue(text, shows(text))
+            val session = graph.session
+            val (slot, at) = bot.choose(session.engine!!)!!
+            assertNotNull(session.grab(slot))
+            assertTrue(session.drop(slot, at / 8, at % 8, 0))
+            assertTrue(session.engine!!.lastMove.timeBonusMs > 0)
+            idle(300)
+            png("block_zen_blitz")
+            // Down to the last seconds, with nobody at the board.
+            idle(maxOf(0, session.engine!!.blitzRemainingMs - 8400))
+            png("extra_blitz_last_seconds")
+            feedback.sounds.clear()
+            idle(8400 + 900)
+            assertEquals(DeathReason.TIME_UP, session.report!!.reason)
+            assertEquals(List(5) { Sfx.BLITZ_TICK_LOW } + Sfx.GAME_OVER, feedback.sounds)
+            for (text in listOf("Time's up", "90s BLITZ", "moves a minute", "PLAY AGAIN")) assertTrue(text, shows(text))
+            assertFalse(shows("Killer piece"))
+            png("block_time_up")
+        }
+    }
+
+    @Test fun zenReliefAndFinish() {
+        val feedback = RecordingFeedback()
+        val graph = testGraph("zenshot", feedback)
+        val bot = brink(graph, GameMode.ZEN, .2) { it.zenReliefs == 2 && it.lastMove.reliefCells != 0uL }
+        ModeMemory(RuntimeEnvironment.getApplication()).mode = GameMode.ZEN
+        open(graph) {
+            val session = graph.session
+            assertTrue(shows("1 relief so far"))
+            feedback.sounds.clear()
+            val (slot, at) = bot.choose(session.engine!!)!!
+            assertNotNull(session.grab(slot))
+            assertTrue(session.drop(slot, at / 8, at % 8, 0))
+            assertTrue(session.engine!!.lastMove.reliefCells != 0uL)
+            idle(330)
+            assertTrue(shows("ZEN RELIEF") || shows("2 reliefs so far"))
+            png("extra_block_zen_relief")
+            assertTrue(Sfx.ZEN_RELIEF in feedback.sounds)
+            assertFalse(Sfx.GAME_OVER in feedback.sounds)
+            idle(1500)
+            assertEquals(-1f, session.fx.clockMs)
+            click("FINISH")
+            assertNull("asks first", session.report)
+            click("END RUN")
+            idle(1500)
+            for (text in listOf("Zen complete", "reliefs", "INSPECT RUN")) assertTrue(text, shows(text))
+            assertFalse(shows("Killer piece"))
+            png("extra_block_zen_complete")
+            click("INSPECT RUN")
+            await("Move by move")
+            assertTrue(shows("after 2 reliefs"))
+            assertFalse(shows("ended the run"))
+        }
+    }
+
+    @Test fun anEarlyEndIsNotBlamedOnAPiece() {
+        val graph = testGraph("early")
+        open(graph) {
+            val (slot, at) = Bot(1, 1.0).choose(graph.session.engine!!)!!
+            assertNotNull(graph.session.grab(slot))
+            assertTrue(graph.session.drop(slot, at / 8, at % 8, 0))
+            graph.session.forfeit()
+            idle(1500)
+            for (text in listOf("Session ended", "Ended early", "PLAY AGAIN")) assertTrue(text, shows(text))
+            assertFalse(shows("Killer piece"))
+            assertFalse(shows("Run over"))
+        }
+    }
+
+    /** Six filters and five modes at 360 dp: every label whole, and none touching the next. */
+    @Test fun everySegmentHasRoomForItsLabel() {
+        val graph = testGraph("segments")
+        open(graph) {
+            click("TELEMETRY")
+            await("No finished runs here")
+            for (mode in listOf("ALL", "PURE", "DAILY", "FLUX", "ZEN", "BLITZ")) {
+                click(mode)
+                assertTrue(mode, selected(mode))
+            }
+            fun roomy(vararg names: String) = names.toList().zipWithNext().forEach { (a, b) ->
+                assertTrue("$a and $b", bounds(a, exact = true).right <= bounds(b, exact = true).left)
+                assertEquals("$a and $b share a row", bounds(a, exact = true).top, bounds(b, exact = true).top)
+            }
+            roomy("PURE", "DAILY", "FLUX", "ZEN", "BLITZ")
+            roomy("TODAY", "7D", "30D")
+            roomy("OVERVIEW", "CADENCE", "PIECES", "RUNS")
         }
     }
 }

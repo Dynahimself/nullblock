@@ -37,7 +37,9 @@ class DragController {
     private var valid = 0uL
     private var lastCell = -1
     private var startX = 0f
-    private var startY = 0f
+    /** Where the finger picked the piece up. Fixed for the whole drag. */
+    var grabY = 0f
+        private set
     private var armed = false
 
     fun begin(slot: Int, piece: TrayPiece, valid: ULong, x: Float, y: Float) {
@@ -46,7 +48,7 @@ class DragController {
         this.x = x
         this.y = y
         startX = x
-        startY = y
+        grabY = y
         lift = 0f
         anchor = -1
         lastCell = -1
@@ -63,9 +65,10 @@ class DragController {
         this.x = x
         this.y = y
         // A plain tap must never drop a piece on whatever lies above the tray.
-        if (!armed && hypot(x - startX, y - startY) < slop) return false
+        if (!armed && hypot(x - startX, y - grabY) < slop) return false
         armed = true
-        val next = SnapResolver.resolve(valid, geometry.columnOf(def, x), geometry.rowOf(def, y, thumbLift), anchor)
+        val next = if (geometry.returned(y, grabY, slop)) -1
+            else SnapResolver.resolve(valid, geometry.columnOf(def, x), geometry.rowOf(def, y, thumbLift, grabY), anchor)
         if (next == anchor) return false
         anchor = next
         if (next < 0 || next == lastCell) return false

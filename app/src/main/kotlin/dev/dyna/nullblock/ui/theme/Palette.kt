@@ -3,11 +3,13 @@ package dev.dyna.nullblock.ui.theme
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import dev.dyna.nullblock.data.AppTheme
 
 /**
- * One complete skin. [accent] marks selection and actions, [data] is the single chart hue.
- * Status hues never double as chart series. Block tones are derived once, not per frame.
+ * One complete skin, and the only place in the app that names a raw colour. [accent] marks
+ * selection and actions, [data] is the single chart hue. Status hues never double as chart
+ * series. Every tone below is derived once, not per frame.
  */
 @Immutable
 class Palette(
@@ -30,19 +32,41 @@ class Palette(
     val blocks: List<Color>,
     /** Order matches CrystalColor: ruby, amber, emerald, sapphire, amethyst, quartz. */
     val crystals: List<Color>,
+    /** Blast core and its cooling edge. */
+    val nova: Color,
+    val ember: Color,
+    /** Beam light, for the block prism and every crystal beam. */
+    val prism: Color,
+    val amp: Color,
+    /** Armour plate, lit and in shadow. */
+    val steel: Color,
+    val iron: Color,
+    /** ZEN and its relief dissolve. */
+    val zen: Color,
+    /** Hot light: catchlights, flares and beam cores. */
+    val specular: Color = Color.White,
+    /** The unlit end of every bevel, lip and drop shadow. */
+    val umbra: Color = Color.Black,
+    /** Laid over the page behind a sheet or dialog. */
+    val scrim: Color = umbra.copy(alpha = .64f),
     /** Adds a distinct inner mark to every block hue so identity never rests on colour alone. */
     val patternCues: Boolean = false
 ) {
+    val isLight = base.luminance() > .5f
     /** Text and symbols placed on a saturated fill. */
-    val ink = lerp(crust, Color.Black, .35f)
-    val highlights = blocks.map { lerp(it, Color.White, .52f) }
-    val shades = blocks.map { lerp(it, Color.Black, .42f) }
-    val facets = blocks.map { lerp(it, Color.White, .17f) }
+    val ink = lerp(crust, umbra, .35f)
+    /** The dark setting behind a special mark, so it reads on any hue. */
+    val plate = lerp(crust, umbra, .25f)
+    val highlights = blocks.map { lerp(it, specular, .52f) }
+    val shades = blocks.map { lerp(it, umbra, .42f) }
+    val facets = blocks.map { lerp(it, specular, .17f) }
     val wireFills = blocks.map { lerp(it, crust, .82f) }
-    val crystalHighlights = crystals.map { lerp(it, Color.White, .58f) }
-    val crystalShades = crystals.map { lerp(it, Color.Black, .46f) }
-    val crystalFacets = crystals.map { lerp(it, Color.White, .24f) }
+    val crystalHighlights = crystals.map { lerp(it, specular, .58f) }
+    val crystalShades = crystals.map { lerp(it, umbra, .46f) }
+    val crystalFacets = crystals.map { lerp(it, specular, .24f) }
 
+    /** The darker lip under a raised key. */
+    fun lip(face: Color) = lerp(face, umbra, .45f)
     fun wash(color: Color, amount: Float) = lerp(card, color, amount)
 }
 
@@ -58,7 +82,9 @@ private val mocha = Palette(
     warning = Color(0xFFF9E2AF),
     blocks = hues(0xFF94E2D5, 0xFFB4BEFE, 0xFFFAB387, 0xFFF5C2E7, 0xFFA6E3A1, 0xFF89B4FA,
         0xFFF9E2AF, 0xFFCBA6F7),
-    crystals = hues(0xFFF38BA8, 0xFFFAB387, 0xFFA6E3A1, 0xFF89B4FA, 0xFFCBA6F7, 0xFF94E2D5)
+    crystals = hues(0xFFF38BA8, 0xFFFAB387, 0xFFA6E3A1, 0xFF89B4FA, 0xFFCBA6F7, 0xFF94E2D5),
+    nova = Color(0xFFF9E2AF), ember = Color(0xFFFAB387), prism = Color(0xFF89DCEB), amp = Color(0xFFF5C2E7),
+    steel = Color(0xFFCDD6F4), iron = Color(0xFF585B70), zen = Color(0xFFA6E3A1)
 )
 
 private val amoled = Palette(
@@ -70,7 +96,9 @@ private val amoled = Palette(
     warning = Color(0xFFFFC928),
     blocks = hues(0xFF00D9B8, 0xFF8C9BFF, 0xFFFF8A3D, 0xFFFF6FC4, 0xFF3DDC68, 0xFF2F9BFF,
         0xFFFFC928, 0xFFB566FF),
-    crystals = hues(0xFFFF4D6D, 0xFFFFA03D, 0xFF3DDC68, 0xFF2F9BFF, 0xFFB566FF, 0xFF4DEBE0)
+    crystals = hues(0xFFFF4D6D, 0xFFFFA03D, 0xFF3DDC68, 0xFF2F9BFF, 0xFFB566FF, 0xFF4DEBE0),
+    nova = Color(0xFFFFE08A), ember = Color(0xFFFF8A3D), prism = Color(0xFF6FE6FF), amp = Color(0xFFFF9DEB),
+    steel = Color(0xFFE2E6F4), iron = Color(0xFF50586E), zen = Color(0xFF3DDC68)
 )
 
 private val nord = Palette(
@@ -82,7 +110,9 @@ private val nord = Palette(
     warning = Color(0xFFEBCB8B),
     blocks = hues(0xFF8FBCBB, 0xFF81A1C1, 0xFFD08770, 0xFFBF616A, 0xFFA3BE8C, 0xFF5E81AC,
         0xFFEBCB8B, 0xFFB48EAD),
-    crystals = hues(0xFFD0626D, 0xFFE39A6F, 0xFFA3BE8C, 0xFF6F97C6, 0xFFB48EAD, 0xFF9AD4DC)
+    crystals = hues(0xFFD0626D, 0xFFE39A6F, 0xFFA3BE8C, 0xFF6F97C6, 0xFFB48EAD, 0xFF9AD4DC),
+    nova = Color(0xFFF0D9A4), ember = Color(0xFFD08770), prism = Color(0xFF9CD6E4), amp = Color(0xFFD9B8D4),
+    steel = Color(0xFFD8DEE9), iron = Color(0xFF5A657C), zen = Color(0xFFA3BE8C)
 )
 
 private val contrast = Palette(
@@ -95,6 +125,8 @@ private val contrast = Palette(
     blocks = hues(0xFF00F5D4, 0xFFD6DEFF, 0xFFFF8A00, 0xFFFF5CC8, 0xFF3DFF4E, 0xFF3D9BFF,
         0xFFFFE600, 0xFFB98CFF),
     crystals = hues(0xFFFF4D5E, 0xFFFFA800, 0xFF3DFF4E, 0xFF3D8BFF, 0xFFD08CFF, 0xFFB8FFF6),
+    nova = Color(0xFFFFF066), ember = Color(0xFFFF8A00), prism = Color(0xFF5CF7FF), amp = Color(0xFFFF9CF5),
+    steel = Color(0xFFFFFFFF), iron = Color(0xFF7A7A7A), zen = Color(0xFF3DFF4E),
     patternCues = true
 )
 

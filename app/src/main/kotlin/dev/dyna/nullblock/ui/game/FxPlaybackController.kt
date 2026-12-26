@@ -1,6 +1,5 @@
 package dev.dyna.nullblock.ui.game
 
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -23,10 +22,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
-/** Headline over the board after a clear. [row] keeps it near the action. */
-@Immutable
-data class Callout(val title: String, val detail: String, val row: Float, val big: Boolean)
-
 /** Fixed-capacity particle storage. Positions and speeds are in board cells. */
 internal class ParticlePool {
     val x = FloatArray(CAPACITY)
@@ -37,7 +32,9 @@ internal class ParticlePool {
     val spin = FloatArray(CAPACITY)
     val bornMs = FloatArray(CAPACITY)
     val lifeMs = FloatArray(CAPACITY)
+    /** A block hue, or [MOTE] for a soft spark of relief. */
     val color = IntArray(CAPACITY)
+    private val pull = FloatArray(CAPACITY)
     var count = 0
         private set
     private var seed = 0x1F123BB5
@@ -68,6 +65,24 @@ internal class ParticlePool {
             bornMs[i] = atMs
             lifeMs[i] = 200f + 130f * random()
             color[i] = colorId
+            pull[i] = 26f
+        }
+    }
+
+    /** Sparks that drift up and fade, instead of being thrown. */
+    fun rise(limit: Int, n: Int, cx: Float, cy: Float, atMs: Float) {
+        repeat(min(n, limit - count)) {
+            val i = count++
+            x[i] = cx + (random() - .5f) * .8f
+            y[i] = cy + (random() - .5f) * .6f
+            vx[i] = (random() - .5f) * .7f
+            vy[i] = -.5f - .7f * random()
+            size[i] = .05f + .06f * random()
+            spin[i] = 0f
+            bornMs[i] = atMs + 90f * random()
+            lifeMs[i] = 360f + 180f * random()
+            color[i] = MOTE
+            pull[i] = -1.6f
         }
     }
 
@@ -77,19 +92,20 @@ internal class ParticlePool {
             if (nowMs < bornMs[i] || nowMs > bornMs[i] + lifeMs[i]) continue
             x[i] += vx[i] * dt
             y[i] += vy[i] * dt
-            vy[i] += 26f * dt
+            vy[i] += pull[i] * dt
             vx[i] *= 1 - 2.2f * dt
         }
     }
 
     companion object {
         const val CAPACITY = 96
+        const val MOTE = 8
     }
 }
 
 /**
- * Turns one finished engine action into at most [MAX_MS] of choreography. The board already
- * holds the result: this replays what left it. All storage is allocated up front, one
+ * Turns one finished engine action into at most [MAX_MS] of choreography, or [RELIEF_MS] for the
+ * slow breath of Zen Relief. The board already holds the result: this replays what left it. All storage is allocated up front, one
  * [run] loop drives every effect, and the loop returns as soon as the last one ends, after
  * which nothing requests a frame until the next action.
  */
@@ -126,6 +142,13 @@ class FxPlaybackController(private val feedback: GameFeedback) {
     internal var purged = 0uL
         private set
     internal var perfectAt = -1f
+        private set
+    /** Cells and lines that dissolve calmly instead of bursting. */
+    internal var relief = 0uL
+        private set
+    internal var reliefLines = Lines(0)
+        private set
+    internal var reliefAt = -1f
         private set
 
     internal val markKind = IntArray(MARKS)
@@ -164,9 +187,12 @@ class FxPlaybackController(private val feedback: GameFeedback) {
         origin = (row + (piece.def.height - 1) / 2) * 8 + col + (piece.def.width - 1) / 2
     }
 
-    /** [removed] is every cell that was filled at [capture] or [stamp] and is empty now. */
+    /**
+     * [removed] is every cell that was filled at [capture] or [stamp] and is empty now. The part of
+     * it in [relief] left through Zen Relief along [reliefLines], after any lines the move cleared.
+     */
     fun play(level: FxIntensity, removed: ULong, cleared: Lines, events: List<FxEvent>, perfect: Boolean,
-        streak: Int, points: Long, newSlots: Int, over: Boolean) {
+        streak: Int, points: Long, newSlots: Int, over: Boolean, reliefLines: Lines = Lines(0), relief: ULong = 0uL) {
         this.removed = removed
         intensity = level
         lines = cleared
@@ -177,6 +203,16 @@ class FxPlaybackController(private val feedback: GameFeedback) {
 
         for (i in 0..63) {
             if ((removed shr i) and 1uL != 0uL) vanishAt[i] = arrival(i, cleared, events, step)
+        }
+        if (relief != 0uL) {
+            this.relief = relief
+            this.reliefLines = reliefLines
+            reliefAt = if (cleared.count > 0) 230f else 90f
+            // From the middle outwards, like a breath.
+            for (i in 0..63) if ((relief shr i) and 1uL != 0uL) {
+                vanishAt[i] = reliefAt + 24f * (abs(i / 8 - 3.5f) + abs(i % 8 - 3.5f))
+            }
+            cue(reliefAt, Sfx.ZEN_RELIEF, Haptic.DROP)
         }
         for (index in events.indices) {
             val e = events[index]
@@ -220,11 +256,19 @@ class FxPlaybackController(private val feedback: GameFeedback) {
         if (over) cue(300f, Sfx.GAME_OVER, Haptic.GAME_OVER)
 
         if (level != FxIntensity.MINIMAL) {
-            scatter(if (level == FxIntensity.FULL) ParticlePool.CAPACITY else ParticlePool.CAPACITY / 3, removed)
-            if (cleared.count > 0 || perfect) callout = describe(cleared.count, streak, points, perfect)
+            val limit = if (level == FxIntensity.FULL) ParticlePool.CAPACITY else ParticlePool.CAPACITY / 3
+            scatter(limit, removed and relief.inv())
+            for (n in 0..63) {
+                val i = n * 27 % 64
+                if ((relief shr i) and 1uL != 0uL) particles.rise(limit, 3, i % 8 + .5f, i / 8 + .5f, vanishAt[i] + 60f)
+            }
+            if (relief != 0uL) {
+                callout = Callout("ZEN RELIEF", "BREATHING ROOM", 4f, false, CalloutTone.ZEN, reliefAt, RELIEF_MS - reliefAt)
+            } else if (cleared.count > 0 || perfect) callout = describe(cleared.count, streak, points, perfect)
         }
 
         durationMs = when {
+            relief != 0uL -> if (level == FxIntensity.MINIMAL) 260f else RELIEF_MS
             callout != null || over -> MAX_MS
             removed != 0uL || marks > 0 -> min(MAX_MS, last * step + 340f)
             newSlots != 0 -> 230f
@@ -269,6 +313,17 @@ class FxPlaybackController(private val feedback: GameFeedback) {
         }
     }
 
+    /**
+     * Drops the playback on the spot, with every cue it still owed. For a board that is about to be
+     * replaced or hidden: its effects must not be seen or heard over whatever comes next.
+     */
+    fun cancel() {
+        // The running loop finds that it no longer owns the storage, and leaves without touching it.
+        trigger++
+        reset()
+        clockMs = -1f
+    }
+
     private fun reset() {
         vanishAt.fill(-1f)
         removed = 0uL
@@ -280,6 +335,9 @@ class FxPlaybackController(private val feedback: GameFeedback) {
         cues = 0
         fired = 0
         perfectAt = -1f
+        relief = 0uL
+        reliefLines = Lines(0)
+        reliefAt = -1f
         durationMs = 0f
         callout = null
         particles.clear()
@@ -359,7 +417,8 @@ class FxPlaybackController(private val feedback: GameFeedback) {
             streak >= 2 && !title.startsWith("STREAK") -> "STREAK ×$streak  +$points"
             else -> "+$points"
         }
-        return Callout(title, detail, origin / 8 + .5f, perfect || count >= 2)
+        return Callout(title, detail, origin / 8 + .5f, perfect || count >= 2,
+            if (perfect) CalloutTone.GOLD else CalloutTone.PLAIN)
     }
 
     private fun mark(kind: Int, cell: Int, at: Float) {
@@ -395,6 +454,8 @@ class FxPlaybackController(private val feedback: GameFeedback) {
 
     companion object {
         const val MAX_MS = 550f
+        const val RELIEF_MS = 980f
+        internal const val DISSOLVE_MS = 430f
         internal const val SWEEP_MS = 17f
         private const val MARKS = 40
         private const val CUES = 10
