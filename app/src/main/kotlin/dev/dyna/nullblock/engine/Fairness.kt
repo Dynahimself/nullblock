@@ -1,0 +1,130 @@
+package dev.dyna.nullblock.engine
+
+import java.security.SecureRandom
+import java.time.LocalDate
+
+enum class GameMode(internal val salt: Long) {
+    PURE(0), PURE_DAILY(0x4441494c59), FLUX(0x464c5558)
+}
+
+object SeedCode {
+    private val format = Regex("NB(-[0-9A-F]{4}){4}")
+    fun random(): Long = SecureRandom().nextLong()
+    fun encode(seed: Long): String =
+        "NB-" + seed.toULong().toString(16).uppercase().padStart(16, '0').chunked(4).joinToString("-")
+
+    fun decode(code: String): Long {
+        val normalized = code.trim().uppercase()
+        require(format.matches(normalized)) { "Expected NB-0000-0000-0000-0000" }
+        return normalized.drop(3).replace("-", "").toULong(16).toLong()
+    }
+}
+
+object DailySeed {
+    fun forDate(year: Int, month: Int, day: Int): Long =
+        SplitMix64(LocalDate.of(year, month, day).toEpochDay()).next()
+}
+
+/** V1 invariant: stable catalog order, per-shape weights and Fisher-Yates from last to first.
+ * Small 9×3, medium 13×2, large 5×1. No shape appears three times in a row
+ * in the large tier even across a bag boundary. Flux draws (including rerolls)
+ * 4, 8, 12, ... get one uniform special and uniform cell from a separate stream.
+ * Each complete bag has 27 small, 26 medium and 5 large draws. [weights] names
+ * every orientation eligible for dealing and excludes rotation-only shapes.
+ * Clearing refreshes a three-miss window. AMP multiplies the full line award
+ * (base plus combo), capped at ×4 across a chain, and gives 15 charge per hit.
+ */
+object FairnessSpec {
+    const val version = 1
+    const val specialEvery = 4
+    const val streakWindow = 3
+    const val ampCharge = 15
+    const val ampCap = 4
+    fun surgeGain(lines: Int, streak: Int): Int = if (lines == 0) 0 else {
+        10 * lines + 5 * (lines - 1) + 2 * (streak - 1).coerceIn(0, 5)
+    }
+    val weights: Map<String, Int> = java.util.Collections.unmodifiableMap(
+        PieceCatalog.dealt.associate { it.id to it.tier.copies })
+    val bagSize = weights.values.sum()
+    fun baseClear(lines: Int): Long = 5L * lines * (lines + 1)
+    fun clearScore(lines: Int, streak: Int): Long {
+        val base = baseClear(lines)
+        return base + base * (streak - 1).coerceAtLeast(0) / 2
+    }
+    fun perfectBonus(streak: Int) = 300L * streak.coerceAtLeast(1)
+}
+
+internal class SplitMix64(var state: Long) {
+    fun next(): Long {
+        state += 0x9E3779B97F4A7C15uL.toLong()
+        var v = state
+        v = (v xor (v ushr 30)) * 0xBF58476D1CE4E5B9uL.toLong()
+        v = (v xor (v ushr 27)) * 0x94D049BB133111EBuL.toLong()
+        return v xor (v ushr 31)
+    }
+
+    // Reject the high partial bucket. Overflow makes the rejection test negative.
+    fun bounded(n: Int): Int {
+        while (true) {
+            val v = next() ushr 1
+            val r = v % n
+            if (v - r + (n - 1) >= 0) return r.toInt()
+        }
+    }
+}
+
+data class GeneratorState(
+    val random: Long, val decoration: Long, val draws: Long, val order: List<Int>
+)
+
+/** Deliberately no game-state dependency. Draw n is a function of (seed, mode, n) only. */
+class FairTrayGenerator(seed: Long, private val mode: GameMode) {
+    private val random = SplitMix64(seed xor mode.salt)
+    private val decoration = SplitMix64(seed xor mode.salt xor 0x5350454349414cL)
+    private val bag = IntArray(FairnessSpec.bagSize)
+    var draws = 0L
+        private set
+
+    companion object {
+        private val template = PieceCatalog.dealt.flatMapIndexed { i, p ->
+            List(p.tier.copies) { i }
+        }.toIntArray()
+        private val plain = PieceCatalog.dealt.map { TrayPiece(it) }
+        // Fully intern the bounded set of deal variants once, never during a refill.
+        private val decorated = PieceCatalog.dealt.map { p ->
+            Array(4 * p.cellCount) { index ->
+                TrayPiece(p, SpecialTileType.entries[1 + index / p.cellCount], index % p.cellCount)
+            }
+        }
+    }
+
+    init { template.copyInto(bag) }
+
+    fun next(): TrayPiece {
+        val index = (draws % bag.size).toInt()
+        if (index == 0) {
+            template.copyInto(bag)
+            for (i in bag.lastIndex downTo 1) {
+                val j = random.bounded(i + 1)
+                val tmp = bag[i]
+                bag[i] = bag[j]
+                bag[j] = tmp
+            }
+        }
+        draws++
+        val piece = plain[bag[index]]
+        if (mode != GameMode.FLUX || draws % FairnessSpec.specialEvery != 0L) return piece
+        val count = piece.def.cellCount
+        return decorated[bag[index]][decoration.bounded(4) * count + decoration.bounded(count)]
+    }
+
+    fun save() = GeneratorState(random.state, decoration.state, draws, bag.toList())
+
+    internal fun restore(state: GeneratorState) {
+        require(state.draws >= 0 && state.order.sorted() == template.toList())
+        state.order.toIntArray().copyInto(bag)
+        random.state = state.random
+        decoration.state = state.decoration
+        draws = state.draws
+    }
+}
