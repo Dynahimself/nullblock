@@ -7,8 +7,9 @@ import android.os.Build
 import kotlinx.coroutines.Dispatchers
 
 /**
- * Version 1 shipped in v1.0.0. Version 2 widens the block modes and adds the crystal tables.
- * Both games share this file and its one [writer] thread.
+ * Version 1 shipped in v1.0.0. Version 2 (v2.0.0) widens the block modes and adds the crystal tables.
+ * Version 3 adds the word search tables and touches nothing older.
+ * All games share this file and its one [writer] thread.
  */
 class NullBlockDatabase(context: Context, name: String = "nullblock.db",
     cursorFactory: SQLiteDatabase.CursorFactory? = null) :
@@ -131,6 +132,7 @@ class NullBlockDatabase(context: Context, name: String = "nullblock.db",
         """.trimIndent())
         createSessions(db, "saved_sessions", "runs")
         createCrystalTables(db)
+        createWordTables(db)
     }
 
     private fun createCrystalTables(db: SQLiteDatabase) {
@@ -206,9 +208,88 @@ class NullBlockDatabase(context: Context, name: String = "nullblock.db",
         createSessions(db, "crystal_saved_sessions", "crystal_runs")
     }
 
+    /**
+     * `total_moves` and `think_time_ms` keep their names from the other games, so [RunTables] and
+     * [RunQueries] read all three alike. Here a move is a find, and its think time is the find time.
+     */
+    private fun createWordTables(db: SQLiteDatabase) {
+        db.execSQL("""
+            CREATE TABLE word_runs (
+                run_id TEXT PRIMARY KEY NOT NULL,
+                mode TEXT NOT NULL CHECK(mode IN ('CLASSIC','DAILY','ZEN','BLITZ','CIPHER')),
+                category TEXT NOT NULL CHECK(category IN
+                    ('SYSTEMS','COSMOS','NATURE','PHILOSOPHY','ARCANA','EVERYDAY','MIXED')),
+                seed_code TEXT NOT NULL,
+                seed_long INTEGER NOT NULL,
+                daily_date TEXT,
+                started_at_ms INTEGER NOT NULL,
+                ended_at_ms INTEGER,
+                active_play_ms INTEGER NOT NULL,
+                is_completed INTEGER NOT NULL CHECK(is_completed IN (0,1)),
+                completion_index INTEGER UNIQUE,
+                final_score INTEGER NOT NULL,
+                total_moves INTEGER NOT NULL,
+                total_waves INTEGER NOT NULL,
+                false_swipes INTEGER NOT NULL,
+                hints_used INTEGER NOT NULL,
+                bonus_cells_hit INTEGER NOT NULL,
+                max_streak INTEGER NOT NULL,
+                avg_find_ms REAL NOT NULL DEFAULT 0,
+                median_find_ms REAL NOT NULL DEFAULT 0,
+                p95_find_ms INTEGER NOT NULL DEFAULT 0,
+                wpm REAL NOT NULL,
+                accuracy_pct REAL NOT NULL,
+                end_reason TEXT,
+                end_snapshot TEXT,
+                direction_counts TEXT NOT NULL,
+                length_counts TEXT NOT NULL,
+                rules_version INTEGER NOT NULL
+            )
+        """.trimIndent())
+        createHistoryIndexes(db, "word_runs")
+        db.execSQL("""
+            CREATE TABLE word_finds (
+                id INTEGER PRIMARY KEY,
+                run_id TEXT NOT NULL REFERENCES word_runs(run_id) ON DELETE CASCADE,
+                move_index INTEGER NOT NULL CHECK(move_index > 0),
+                timestamp_ms INTEGER NOT NULL,
+                think_time_ms INTEGER NOT NULL,
+                drag_duration_ms INTEGER NOT NULL,
+                hesitation_switches INTEGER NOT NULL,
+                word TEXT NOT NULL,
+                category TEXT NOT NULL,
+                direction TEXT NOT NULL,
+                word_length INTEGER NOT NULL,
+                start_cell INTEGER NOT NULL,
+                end_cell INTEGER NOT NULL,
+                reversed_swipe INTEGER NOT NULL CHECK(reversed_swipe IN (0,1)),
+                bonus_hit INTEGER NOT NULL CHECK(bonus_hit IN (0,1)),
+                hint_assisted INTEGER NOT NULL CHECK(hint_assisted IN (0,1)),
+                wave_index INTEGER NOT NULL CHECK(wave_index > 0),
+                points_earned INTEGER NOT NULL,
+                score_after INTEGER NOT NULL,
+                streak_after INTEGER NOT NULL,
+                charge_after INTEGER NOT NULL,
+                time_bonus_ms INTEGER NOT NULL,
+                ability_used TEXT,
+                UNIQUE(run_id, move_index)
+            )
+        """.trimIndent())
+        createSessions(db, "word_saved_sessions", "word_runs")
+    }
+
     /** One transaction, opened by the framework. Any failure leaves the old file untouched. */
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion == 1 && newVersion == VERSION) { "Missing migration from $oldVersion to $newVersion" }
+        check(oldVersion in 1 until VERSION && newVersion == VERSION) { "Missing migration from $oldVersion to $newVersion" }
+        if (oldVersion < 2) upgradeBlocks(db)
+        createWordTables(db)
+        db.rawQuery("PRAGMA foreign_key_check", null).use {
+            check(it.count == 0) { "Migration would orphan ${it.count} rows" }
+        }
+    }
+
+    /** Version 1 to 2. */
+    private fun upgradeBlocks(db: SQLiteDatabase) {
         // A CHECK cannot be altered in place. Fill a copy and rename that: renaming `runs` itself
         // would drag the references in moves and saved_sessions along with it.
         val columns = db.rawQuery("SELECT * FROM runs LIMIT 0", null).use { it.columnNames.joinToString(",") }
@@ -218,12 +299,9 @@ class NullBlockDatabase(context: Context, name: String = "nullblock.db",
         db.execSQL("ALTER TABLE runs_v2 RENAME TO runs")
         createHistoryIndexes(db, "runs")
         createCrystalTables(db)
-        db.rawQuery("PRAGMA foreign_key_check", null).use {
-            check(it.count == 0) { "Migration would orphan ${it.count} rows" }
-        }
     }
 
     private companion object {
-        const val VERSION = 2
+        const val VERSION = 3
     }
 }

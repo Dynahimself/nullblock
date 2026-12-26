@@ -11,6 +11,7 @@ import dev.dyna.nullblock.data.CrystalTelemetryRepository
 import dev.dyna.nullblock.data.NullBlockDatabase
 import dev.dyna.nullblock.data.SettingsRepository
 import dev.dyna.nullblock.data.TelemetryRepository
+import dev.dyna.nullblock.data.WordTelemetryRepository
 import dev.dyna.nullblock.ui.ActiveGame
 import dev.dyna.nullblock.ui.GameMemory
 import dev.dyna.nullblock.ui.crystal.CrystalModeMemory
@@ -37,6 +38,7 @@ class AppGraph(
     private val helper = NullBlockDatabase(context, database)
     val telemetry = TelemetryRepository(helper)
     val crystalTelemetry = CrystalTelemetryRepository(helper)
+    val wordTelemetry = WordTelemetryRepository(helper)
     val settings = SettingsRepository(context)
     val sound = SoundEngine(context, settings.settings, scope)
     val haptics = HapticEngine(context, settings.settings)
@@ -80,6 +82,7 @@ class AppGraph(
         scope.cancel()
         sound.release()
         haptics.cancel()
+        wordTelemetry.close()
         crystalTelemetry.close()
         telemetry.close()
     }

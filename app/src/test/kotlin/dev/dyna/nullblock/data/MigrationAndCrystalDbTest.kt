@@ -88,7 +88,7 @@ class MigrationAndCrystalDbTest {
         val helper = NullBlockDatabase(context, "update.db")
         val repo = TelemetryRepository(helper)
         val db = helper.writableDatabase
-        assertEquals(2, db.version)
+        assertEquals(3, db.version)
         for ((table, key) in v1Tables) {
             assertEquals(table, before[table], db.rows("SELECT ${columns[table]} FROM $table ORDER BY $key"))
         }

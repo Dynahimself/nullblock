@@ -5,7 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.util.JsonWriter
 import java.io.Writer
 
-/** Streams finished runs of either game with their moves. Columns keep table order and names. */
+/** Streams finished runs of any one game with their moves. Columns keep table order and names. */
 internal object RunExport {
     // Walk two ordered, pinned cursors in lockstep. No per-run query or repeated
     // final snapshot in the moves CursorWindow. A forfeit may have zero moves.

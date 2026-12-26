@@ -12,12 +12,14 @@ internal inline fun Cursor.each(block: Cursor.() -> Unit) = use {
 
 internal fun ratio(total: Long, n: Long) = if (n == 0L) 0.0 else total.toDouble() / n
 
-/** The median averages the middle pair, p95 uses nearest rank. Input must be sorted. */
-internal fun Cursor.median(n: Int): Double {
+/** The median averages the middle pair, p95 uses nearest rank. Input must be sorted.
+ * [from] is where the group begins when one cursor holds several.
+ */
+internal fun Cursor.median(n: Int, from: Int = 0): Double {
     if (n == 0) return 0.0
-    check(moveToPosition((n - 1) / 2))
+    check(moveToPosition(from + (n - 1) / 2))
     val first = getDouble(0)
-    check(moveToPosition(n / 2))
+    check(moveToPosition(from + n / 2))
     return (first + getDouble(0)) / 2
 }
 
@@ -43,7 +45,7 @@ internal class Selection(val where: String, val args: Array<String>)
 /** Medians need every score and think time in order. */
 internal class Spread(val medianScore: Double, val medianThinkMs: Double, val p95ThinkMs: Long)
 
-/** Queries that mean the same thing in both games. */
+/** Queries that mean the same thing in every game. */
 internal class RunQueries(tables: RunTables) {
     val fromRuns = " FROM ${tables.runs} r WHERE "
     val fromMoves = " FROM ${tables.runs} r JOIN ${tables.moves} m ON m.run_id=r.run_id WHERE "

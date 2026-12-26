@@ -41,8 +41,8 @@ data class StatsFilter(
     internal fun hour(ms: Long) = scope.hour(ms)
 }
 
-/** SQL form of a filter. Both games share it, so a day or a window means the same thing in each. */
-internal class RunScope(mode: String?, window: TimeWindow, private val zone: ZoneId, today: LocalDate) {
+/** SQL form of a filter. The games share it, so a day or a window means the same thing in each. */
+internal class RunScope(mode: String?, window: TimeWindow, private val zone: ZoneId, today: LocalDate, category: String? = null) {
     val where: String
     private val args: Array<String>
     init {
@@ -51,6 +51,10 @@ internal class RunScope(mode: String?, window: TimeWindow, private val zone: Zon
         if (mode != null) {
             clauses += "r.mode=?"
             params += mode
+        }
+        if (category != null) {
+            clauses += "r.category=?"
+            params += category
         }
         val days = when (window) {
             TimeWindow.TODAY -> 1L

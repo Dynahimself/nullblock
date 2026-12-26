@@ -76,10 +76,11 @@ internal class WriteQueue(private val helper: NullBlockDatabase) {
     }
 }
 
-/** The three tables of one game. Both follow the same run life cycle. */
-internal enum class RunTables(val runs: String, val moves: String, val sessions: String) {
+/** The three tables of one game. All follow the same run life cycle. [pace] names the run's decision time columns. */
+internal enum class RunTables(val runs: String, val moves: String, val sessions: String, private val pace: String = "think") {
     BLOCK("runs", "moves", "saved_sessions"),
-    CRYSTAL("crystal_runs", "crystal_moves", "crystal_saved_sessions");
+    CRYSTAL("crystal_runs", "crystal_moves", "crystal_saved_sessions"),
+    WORDS("word_runs", "word_finds", "word_saved_sessions", "find");
 
     /** Children first, although the cascade would cover them. */
     fun clear(db: SQLiteDatabase): Boolean {
@@ -122,8 +123,8 @@ internal enum class RunTables(val runs: String, val moves: String, val sessions:
         }
         db.rawQuery("SELECT think_time_ms FROM $moves WHERE run_id=? ORDER BY think_time_ms", arrayOf(id)).use {
             check(it.count == total)
-            stats.put("median_think_ms", it.median(total))
-            stats.put("p95_think_ms", it.p95(total))
+            stats.put("median_${pace}_ms", it.median(total))
+            stats.put("p95_${pace}_ms", it.p95(total))
         }
         db.update(runs, stats, "run_id=?", arrayOf(id))
         db.delete(sessions, "run_id=?", arrayOf(id))
