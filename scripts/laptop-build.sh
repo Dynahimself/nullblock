@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root=/home/dyna/hermes-projects/nullblock
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 stage=/home/dyna/.cache/nullblock-build
 cd "$root"
-mkdir -p build
-exec 9>build/laptop.lock
-flock -n 9 || { echo 'Another laptop build is in progress' >&2; exit 1; }
+mkdir -p /home/dyna/hermes-projects/nullblock/build
+exec 9>/home/dyna/hermes-projects/nullblock/build/laptop.lock
+flock 9
 if (( $# == 0 )); then set -- testDebugUnitTest assembleDebug assembleRelease; fi
 rsync -az --delete --exclude=.git --exclude=build --exclude=app/build \
     --exclude=.gradle --exclude=.kotlin --exclude=local.properties --exclude='*.jks' \
