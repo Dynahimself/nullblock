@@ -25,6 +25,7 @@ import dev.dyna.nullblock.flux.Ability
 import dev.dyna.nullblock.ui.components.*
 import dev.dyna.nullblock.ui.grouped
 import dev.dyna.nullblock.ui.label
+import dev.dyna.nullblock.ui.playableModes
 import dev.dyna.nullblock.ui.short
 import dev.dyna.nullblock.ui.theme.LocalPalette
 import dev.dyna.nullblock.ui.theme.Type
@@ -53,12 +54,14 @@ fun NewRunSheet(session: GameSession, onDismiss: () -> Unit) {
         onDismiss()
     }
     Sheet("New run", onDismiss) {
-        Segmented(GameMode.entries, mode, { mode = it }, Modifier.fillMaxWidth(), strong = true) { it.label }
+        Segmented(playableModes, mode, { mode = it }, Modifier.fillMaxWidth(), strong = true) { it.label }
         Text(
             when (mode) {
                 GameMode.PURE -> "The classic rules, with no special tiles or abilities."
                 GameMode.PURE_DAILY -> "Everyone gets the same pieces on ${today.short()}."
                 GameMode.FLUX -> "Special tiles, chain reactions and three Surge abilities."
+                GameMode.ZEN -> "No game over. A blocked board clears its own breathing room."
+                GameMode.BLITZ -> "${FairnessSpec.blitzBankMs / 1000} seconds. Every line you clear buys more time."
             }, style = Type.body, color = p.subtext, modifier = Modifier.padding(top = 10.dp, bottom = 12.dp)
         )
         if (mode == GameMode.PURE_DAILY) {

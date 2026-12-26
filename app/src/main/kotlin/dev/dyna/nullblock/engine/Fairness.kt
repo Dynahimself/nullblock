@@ -4,8 +4,11 @@ import java.security.SecureRandom
 import java.time.LocalDate
 
 enum class GameMode(internal val salt: Long) {
-    PURE(0), PURE_DAILY(0x4441494c59), FLUX(0x464c5558)
+    PURE(0), PURE_DAILY(0x4441494c59), FLUX(0x464c5558), ZEN(0x5a454e), BLITZ(0x424c49545a)
 }
+
+/** Why a run ended. A board lock counts only when no Surge rescue is affordable. */
+enum class DeathReason { NO_SPACE, TIME_UP, FORFEIT }
 
 object SeedCode {
     private val format = Regex("NB(-[0-9A-F]{4}){4}")
@@ -33,6 +36,13 @@ object DailySeed {
  * every orientation eligible for dealing and excludes rotation-only shapes.
  * Clearing refreshes a three-miss window. AMP multiplies the full line award
  * (base plus combo), capped at ×4 across a chain, and gives 15 charge per hit.
+ *
+ * ZEN and BLITZ deal plain pieces from the same bag. ZEN never locks: a blocked tray
+ * dissolves the [reliefRows] fullest rows and [reliefCols] fullest columns at once, lowest
+ * index first on a tie, then the fullest single line at a time until a tray piece fits.
+ * Relief pays nothing, ends the streak and cannot influence the deal.
+ * BLITZ pays ×1.5 on line awards only, never on placed blocks or a perfect clear, and
+ * banks time for each clear up to the starting [blitzBankMs].
  */
 object FairnessSpec {
     const val version = 1
@@ -40,6 +50,9 @@ object FairnessSpec {
     const val streakWindow = 3
     const val ampCharge = 15
     const val ampCap = 4
+    const val reliefRows = 2
+    const val reliefCols = 2
+    const val blitzBankMs = 90_000L
     fun surgeGain(lines: Int, streak: Int): Int = if (lines == 0) 0 else {
         10 * lines + 5 * (lines - 1) + 2 * (streak - 1).coerceIn(0, 5)
     }
@@ -52,6 +65,14 @@ object FairnessSpec {
         return base + base * (streak - 1).coerceAtLeast(0) / 2
     }
     fun perfectBonus(streak: Int) = 300L * streak.coerceAtLeast(1)
+    fun blitzClearScore(lines: Int, streak: Int): Long = clearScore(lines, streak) * 3 / 2
+    fun blitzBonusMs(lines: Int, streak: Int): Long = when (lines) {
+        0 -> 0L
+        1 -> 2_000L
+        2 -> 5_000L
+        3 -> 9_000L
+        else -> 14_000L
+    } + if (lines > 0 && streak >= 2) 1_000L else 0L
 }
 
 internal class SplitMix64(var state: Long) {

@@ -146,8 +146,20 @@ class GameSession(
     private fun bankTime() {
         if (!active) return
         val now = clock()
-        engine?.advanceActiveTime((now - activeSince).coerceAtLeast(0))
+        val elapsed = (now - activeSince).coerceAtLeast(0)
         activeSince = now
+        val game = engine?.takeIf { it.death == null } ?: return
+        game.advanceActiveTime(elapsed)
+        // A Blitz clock runs out between actions, so the ending is found here and not by a move.
+        if (game.death != null) finish(game)
+    }
+
+    private fun finish(game: GameEngine) {
+        targeting = Targeting.NONE
+        watch(telemetry.checkpoint(game))
+        feedback.play(Sfx.GAME_OVER)
+        feedback.play(Haptic.GAME_OVER)
+        refresh()
     }
 
     fun checkpoint() {
@@ -290,6 +302,7 @@ class GameSession(
         if (busy || game.death != null || !game.board.canPlace(piece.def, row, col)) return false
         val now = clock()
         bankTime()
+        if (game.death != null) return false
         fx.capture(game.board)
         fx.stamp(piece, row, col)
         val before = game.board.mask.bits or piece.def.placementMask(row, col)
@@ -370,12 +383,9 @@ class GameSession(
         val game = engine ?: return
         if (game.death != null) return
         bankTime()
-        targeting = Targeting.NONE
+        if (game.death != null) return
         game.forfeit()
-        watch(telemetry.checkpoint(game))
-        feedback.play(Sfx.GAME_OVER)
-        feedback.play(Haptic.GAME_OVER)
-        refresh()
+        finish(game)
     }
 
     private inline fun ability(refreshed: Int, act: GameEngine.() -> Boolean) {

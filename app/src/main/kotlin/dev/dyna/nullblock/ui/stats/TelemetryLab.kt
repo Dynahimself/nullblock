@@ -23,6 +23,8 @@ import kotlinx.coroutines.CancellationException
 enum class LabView { OVERVIEW, BOARD, CADENCE, PIECES, RUNS }
 enum class ExportFormat(val mime: String, val extension: String) { JSON("application/json", "json"), CSV("text/csv", "csv") }
 
+/** Matches the modes that can be started today. ALL still counts every recorded run. */
+private val shownFilters = listOf(ModeFilter.ALL, ModeFilter.PURE, ModeFilter.PURE_DAILY, ModeFilter.FLUX)
 private val ModeFilter.label get() = if (this == ModeFilter.PURE_DAILY) "DAILY" else name
 private val TimeWindow.label get() = when (this) {
     TimeWindow.TODAY -> "TODAY"
@@ -87,7 +89,7 @@ fun TelemetryLab(state: LabState, telemetry: TelemetryRepository, onExport: (Exp
                 KeyButton("EXPORT CSV", { onExport(ExportFormat.CSV, filter) }, height = 40.dp)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                Segmented(ModeFilter.entries, state.mode, { state.mode = it }, Modifier.weight(1.08f), height = 36.dp,
+                Segmented(shownFilters, state.mode, { state.mode = it }, Modifier.weight(1.08f), height = 36.dp,
                     style = Type.label, fitted = true) { it.label }
                 Segmented(TimeWindow.entries, state.window, { state.window = it }, Modifier.weight(1f), height = 36.dp,
                     style = Type.label, fitted = true) { it.label }

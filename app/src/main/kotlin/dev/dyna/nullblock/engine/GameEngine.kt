@@ -33,7 +33,7 @@ data class RunInfo(
 data class RunTotals(
     var moves: Int = 0, var blocks: Int = 0, var lines: Int = 0, var maxStreak: Int = 0,
     var maxMulti: Int = 0, var perfectClears: Int = 0, var abilities: Int = 0,
-    var specials: Int = 0, var score: Long = 0, var activePlayMs: Long = 0
+    var specials: Int = 0, var score: Long = 0, var activePlayMs: Long = 0, var zenReliefs: Int = 0
 )
 
 data class GameSnapshot(
@@ -47,10 +47,11 @@ data class GameSnapshot(
     val streakMovesRemaining: Int,
     val charge: Int,
     val pendingAbilities: List<Ability>,
-    val completed: Boolean = false
+    val completed: Boolean = false,
+    val blitzRemainingMs: Long = 0
 )
 
-data class Death(val board: BoardBitmask, val blocked: List<TrayPiece>) {
+data class Death(val board: BoardBitmask, val blocked: List<TrayPiece>, val reason: DeathReason) {
     val pieceId get() = blocked.first().def.id
 }
 
@@ -72,6 +73,15 @@ class LastMove internal constructor() {
         internal set
     var abilities = emptyList<Ability>()
         internal set
+    /** Time actually banked in BLITZ, after the cap. */
+    var timeBonusMs = 0L
+        internal set
+    /** Lines dissolved by Zen Relief after this placement and refill. Empty when the tray fitted. */
+    var reliefLines = Lines(0)
+        internal set
+    /** Only the blocks relief removed. [metrics] and [perfect] describe the board before it. */
+    var reliefCells = 0uL
+        internal set
     val metrics = BoardMetrics()
 }
 
@@ -85,6 +95,7 @@ class GameEngine private constructor(val info: RunInfo, state: GameSnapshot?) {
     private val slots = arrayOfNulls<TrayPiece>(3)
     private val draws = IntArray(PieceCatalog.dealt.size)
     private val flux = if (info.mode == GameMode.FLUX) FluxResolver() else null
+    private val blitz = info.mode == GameMode.BLITZ
     private var pending = state?.pendingAbilities?.toList() ?: emptyList()
     private val totals = state?.totals?.copy() ?: RunTotals()
     private val position = state?.board?.copy() ?: BoardState()
@@ -93,6 +104,10 @@ class GameEngine private constructor(val info: RunInfo, state: GameSnapshot?) {
     val score get() = totals.score
     val moves get() = totals.moves
     val activePlayMs get() = totals.activePlayMs
+    val zenReliefs get() = totals.zenReliefs
+    /** Counts down from [FairnessSpec.blitzBankMs] in BLITZ. Always zero in every other mode. */
+    var blitzRemainingMs = state?.blitzRemainingMs ?: if (blitz) FairnessSpec.blitzBankMs else 0L
+        private set
     var comboStreak = state?.comboStreak ?: 0
         private set
     var streakMovesRemaining = state?.streakMovesRemaining ?: 0
@@ -101,6 +116,7 @@ class GameEngine private constructor(val info: RunInfo, state: GameSnapshot?) {
         private set
     var death: Death? = null
         private set
+    val deathReason get() = death?.reason
     val isSurgeRescueRequired: Boolean
         get() = death == null && flux != null && !board.canAnyPieceFit(slots)
     val events: List<FxEvent> get() = flux?.events ?: emptyList()
@@ -117,6 +133,8 @@ class GameEngine private constructor(val info: RunInfo, state: GameSnapshot?) {
             require(totals.activePlayMs >= 0 && totals.moves >= 0 && totals.score >= 0)
             require(totals.blocks >= totals.moves && totals.lines >= 0 && totals.perfectClears >= 0)
             require(totals.abilities >= 0 && totals.specials >= 0)
+            require(if (blitz) blitzRemainingMs in 0..FairnessSpec.blitzBankMs else blitzRemainingMs == 0L)
+            require(totals.zenReliefs == 0 || info.mode == GameMode.ZEN && totals.zenReliefs > 0)
             if (flux == null) {
                 require(charge == 0 && pending.isEmpty() && totals.abilities == 0 && totals.specials == 0)
                 require((0..63).all { board.special(it) == SpecialTileType.NONE })
@@ -127,8 +145,7 @@ class GameEngine private constructor(val info: RunInfo, state: GameSnapshot?) {
             generator.restore(state.generator)
             state.drawCounts.toIntArray().copyInto(draws)
             state.tray.toTypedArray().copyInto(slots)
-            // A forfeited position may still have legal actions.
-            if (state.completed) endRun() else checkDeath()
+            if (state.completed || blitz && blitzRemainingMs == 0L) endRun(terminalReason()) else checkDeath()
         }
     }
 
@@ -138,12 +155,21 @@ class GameEngine private constructor(val info: RunInfo, state: GameSnapshot?) {
 
     fun piece(slot: Int) = slots[slot]
     fun snapshot() = GameSnapshot(info, board.copy(), slots.toList(), generator.save(), draws.toList(),
-        totals.copy(), comboStreak, streakMovesRemaining, charge, pending.toList(), death != null)
+        totals.copy(), comboStreak, streakMovesRemaining, charge, pending.toList(), death != null,
+        blitzRemainingMs)
 
-    /** Supply foreground elapsed time from a monotonic clock. Wall-clock gaps never count. */
+    /**
+     * Supply foreground elapsed time from a monotonic clock. Wall-clock gaps never count.
+     * In BLITZ this can end the run. Time past the last tick was not played and is not counted.
+     */
     fun advanceActiveTime(deltaMs: Long) {
         require(deltaMs >= 0)
-        if (death == null) totals.activePlayMs = Math.addExact(activePlayMs, deltaMs)
+        if (death != null) return
+        val spent = if (blitz) minOf(deltaMs, blitzRemainingMs) else deltaMs
+        totals.activePlayMs = Math.addExact(activePlayMs, spent)
+        if (!blitz) return
+        blitzRemainingMs -= spent
+        if (blitzRemainingMs == 0L) endRun(DeathReason.TIME_UP)
     }
 
     private fun refill() {
@@ -159,7 +185,43 @@ class GameEngine private constructor(val info: RunInfo, state: GameSnapshot?) {
     private fun checkDeath() {
         if (board.canAnyPieceFit(slots)) return
         if (flux != null && canRescue()) return
-        endRun()
+        if (info.mode == GameMode.ZEN) relieve() else endRun(DeathReason.NO_SPACE)
+    }
+
+    /** Rank the first four lines on the blocked board, then clear them together. Rules in [FairnessSpec]. */
+    private fun relieve() {
+        val before = board.mask.bits
+        var lines = 0
+        repeat(FairnessSpec.reliefRows) { lines = lines or fullest(0, 8, lines) }
+        repeat(FairnessSpec.reliefCols) { lines = lines or fullest(8, 16, lines) }
+        position.clear(Lines(lines).cells)
+        // Every pass removes at least one block, and an empty board takes any piece.
+        while (!board.canAnyPieceFit(slots)) {
+            val next = fullest(0, 16, 0)
+            position.clear(Lines(next).cells)
+            lines = lines or next
+        }
+        comboStreak = 0
+        streakMovesRemaining = 0
+        totals.zenReliefs++
+        lastMove.reliefLines = Lines(lines)
+        lastMove.reliefCells = before and board.mask.bits.inv()
+    }
+
+    /** One bit in [Lines.packed] order, skipping lines already in [taken]. */
+    private fun fullest(first: Int, end: Int, taken: Int): Int {
+        var best = 0
+        var most = -1
+        for (i in first until end) {
+            val line = 1 shl i
+            if (taken and line != 0) continue
+            val filled = (Lines(line).cells and board.mask.bits).countOneBits()
+            if (filled > most) {
+                most = filled
+                best = line
+            }
+        }
+        return best
     }
 
     private fun canRescue(): Boolean {
@@ -180,10 +242,17 @@ class GameEngine private constructor(val info: RunInfo, state: GameSnapshot?) {
         return false
     }
 
-    private fun endRun() = Death(board.mask, slots.filterNotNull()).also { death = it }
+    private fun endRun(reason: DeathReason) = Death(board.mask, slots.filterNotNull(), reason).also { death = it }
+
+    /** A finished position implies its own ending, including snapshots written before reasons existed. */
+    private fun terminalReason() = when {
+        blitz && blitzRemainingMs == 0L -> DeathReason.TIME_UP
+        board.canAnyPieceFit(slots) || flux != null && canRescue() -> DeathReason.FORFEIT
+        else -> DeathReason.NO_SPACE
+    }
 
     /** Ends any active run. Once ended, the original death is returned unchanged. */
-    fun forfeit(): Death = death ?: endRun()
+    fun forfeit(): Death = death ?: endRun(DeathReason.FORFEIT)
 
     fun place(slot: Int, row: Int, col: Int): Boolean {
         if (death != null || slot !in slots.indices) return false
@@ -191,6 +260,9 @@ class GameEngine private constructor(val info: RunInfo, state: GameSnapshot?) {
         val before = board.mask
         if (!position.place(piece.def, row, col, piece.special, piece.specialCell)) return false
         slots[slot] = null
+        lastMove.reliefLines = Lines(0)
+        lastMove.reliefCells = 0uL
+        lastMove.timeBonusMs = 0
         val lines = board.detectCompletedLines()
         if (lines.count > 0) {
             comboStreak++
@@ -206,7 +278,13 @@ class GameEngine private constructor(val info: RunInfo, state: GameSnapshot?) {
             collectFlux(flux)
         } else if (lines.count > 0) {
             position.clear(lines.cells)
-            totals.score += FairnessSpec.clearScore(lines.count, comboStreak)
+            totals.score += if (blitz) FairnessSpec.blitzClearScore(lines.count, comboStreak)
+                else FairnessSpec.clearScore(lines.count, comboStreak)
+            if (blitz) {
+                val bonus = FairnessSpec.blitzBonusMs(lines.count, comboStreak)
+                lastMove.timeBonusMs = minOf(bonus, FairnessSpec.blitzBankMs - blitzRemainingMs)
+                blitzRemainingMs += lastMove.timeBonusMs
+            }
             if (board.mask.bits == 0uL) {
                 totals.score += FairnessSpec.perfectBonus(comboStreak)
                 totals.perfectClears++

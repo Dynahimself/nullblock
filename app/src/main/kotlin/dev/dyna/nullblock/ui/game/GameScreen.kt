@@ -45,7 +45,7 @@ fun GameScreen(session: GameSession, settings: AppSettings, onSeedSheet: () -> U
     val hud = session.hud
     Column(modifier.fillMaxSize().padding(horizontal = 14.dp).padding(top = 8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Segmented(GameMode.entries, engine.info.mode, session::switchMode, Modifier.weight(1f), strong = true) { it.label }
+            Segmented(playableModes, engine.info.mode, session::switchMode, Modifier.weight(1f), strong = true) { it.label }
             IconKey(Glyph.SEED, "Seed and fairness", onSeedSheet)
             IconKey(Glyph.RESTART, "New run", onNewRun)
         }

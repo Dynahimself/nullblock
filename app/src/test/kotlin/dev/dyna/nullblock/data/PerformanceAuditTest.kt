@@ -28,6 +28,15 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.SQLiteMode
 
+/** Drops the columns added by schema 2 from an export whose runs carry only their defaults. */
+internal fun withoutV2Columns(export: String, json: Boolean): String {
+    if (json) return export.replace(",\"zen_reliefs\":0,\"death_reason\":null", "")
+    val row = Regex("^(.*),\"(?:0|runs\\.zen_reliefs)\",\"(?:|runs\\.death_reason)\"((?:,\"[^\"]*+(?:\"\"[^\"]*+)*+\"){27})$")
+    return export.split("\r\n").joinToString("\r\n") { row.replace(it, "$1$2") }
+}
+
+internal fun crc(text: String): Long = CRC32().apply { update(text.toByteArray()) }.value
+
 @RunWith(RobolectricTestRunner::class)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 @Config(sdk = [35])
@@ -318,7 +327,11 @@ class PerformanceAuditTest : GraphTest() {
                 val expected = export(json, filter)
                 println("AUDIT $name CRC32 $expected")
                 // Recorded before changing the exporter. Preserve field order, quoting and numeric types.
-                assertEquals(if (json) 2763925775L else 2444948851L, expected)
+                // Schema 2 appends two run columns. Without them every v1.0.0 byte is still there.
+                val text = StringWriter()
+                if (json) repo.exporter.json(text, filter) else repo.exporter.csv(text, filter)
+                assertEquals(if (json) 2763925775L else 2444948851L, crc(withoutV2Columns(text.toString(), json)))
+                assertEquals(crc(text.toString()), expected)
                 measure(name, 3) { assertEquals(expected, export(json, filter)) }
             }
         } finally {

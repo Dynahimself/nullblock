@@ -296,7 +296,8 @@ class DatabaseTest {
         assertEquals(timings[(timings.size * 95 - 1) / 100], stats.p95ThinkMs)
         assertEquals((timings[(timings.size - 1) / 2] + timings[timings.size / 2]) / 2.0, stats.medianThinkMs, .0)
         for (mode in ModeFilter.entries.drop(1)) {
-            assertEquals(4L, repo.overview(filter.copy(mode = mode)).totalRuns)
+            val played = if (mode == ModeFilter.ZEN || mode == ModeFilter.BLITZ) 0L else 4L
+            assertEquals(played, repo.overview(filter.copy(mode = mode)).totalRuns)
         }
         assertEquals(1L, repo.overview(filter.copy(window = TimeWindow.TODAY)).totalRuns)
         assertEquals(7L, repo.overview(filter.copy(window = TimeWindow.DAYS_7)).totalRuns)

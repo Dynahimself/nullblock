@@ -38,6 +38,9 @@ object SnapshotCodec {
         put("streak", s.comboStreak)
         put("window", s.streakMovesRemaining)
         put("charge", s.charge)
+        // Mode-specific keys only. The other modes keep the exact v1.0.0 encoding.
+        if (s.info.mode == GameMode.ZEN) put("reliefs", s.totals.zenReliefs)
+        if (s.info.mode == GameMode.BLITZ) put("blitz", s.blitzRemainingMs)
         if (s.completed) put("completed", true)
         put("pending", JSONArray(s.pendingAbilities.map { it.name }))
         with(s.totals) {
@@ -82,10 +85,10 @@ object SnapshotCodec {
             getLong("draws"), ints("order"))
         val totals = RunTotals(getInt("moves"), getInt("blocks"), getInt("lines"), getInt("maxStreak"),
             getInt("maxMulti"), getInt("perfect"), getInt("abilities"), getInt("specials"),
-            getLong("score"), getLong("active"))
+            getLong("score"), getLong("active"), if (info.mode == GameMode.ZEN) getInt("reliefs") else 0)
         val pending = getJSONArray("pending")
         GameSnapshot(info, board, slots, rng, ints("drawCounts"), totals, getInt("streak"),
             getInt("window"), getInt("charge"), List(pending.length()) { Ability.valueOf(pending.getString(it)) },
-            optBoolean("completed", false))
+            optBoolean("completed", false), if (info.mode == GameMode.BLITZ) getLong("blitz") else 0L)
     }
 }

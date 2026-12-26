@@ -14,6 +14,8 @@ enum class ThumbLift { LOW, MEDIUM, HIGH }
 enum class GhostPreview { FULL, FOOTPRINT, OFF }
 enum class LiveHudMode { OFF, MINIMAL, NERD }
 enum class TrayLayout { STANDARD, COMPACT }
+/** Particle and screen effects of the crystal board. */
+enum class CrystalFxDensity { OFF, SUBTLE, RICH, HYPER }
 
 data class AppSettings(
     val theme: AppTheme = AppTheme.CATPPUCCIN_MOCHA,
@@ -24,7 +26,8 @@ data class AppSettings(
     val thumbLift: ThumbLift = ThumbLift.MEDIUM,
     val ghostPreview: GhostPreview = GhostPreview.FULL,
     val liveHud: LiveHudMode = LiveHudMode.MINIMAL,
-    val trayLayout: TrayLayout = TrayLayout.STANDARD
+    val trayLayout: TrayLayout = TrayLayout.STANDARD,
+    val crystalFx: CrystalFxDensity = CrystalFxDensity.RICH
 )
 
 class SettingsRepository(context: Context) {
@@ -38,7 +41,8 @@ class SettingsRepository(context: Context) {
         with(prefs.all) {
             AppSettings(read("theme", theme), read("blocks", blockStyle), read("fx", fxIntensity),
                 read("haptics", haptics), read("audio", audio), read("lift", thumbLift),
-                read("ghost", ghostPreview), read("hud", liveHud), read("tray", trayLayout))
+                read("ghost", ghostPreview), read("hud", liveHud), read("tray", trayLayout),
+                read("crystal_fx", crystalFx))
         }
     })
     val settings: StateFlow<AppSettings> = state.asStateFlow()
@@ -51,7 +55,7 @@ class SettingsRepository(context: Context) {
                 .putString("fx", fxIntensity.name).putString("haptics", haptics.name)
                 .putString("audio", audio.name).putString("lift", thumbLift.name)
                 .putString("ghost", ghostPreview.name).putString("hud", liveHud.name)
-                .putString("tray", trayLayout.name).apply()
+                .putString("tray", trayLayout.name).putString("crystal_fx", crystalFx.name).apply()
         }
         state.value = next
     }

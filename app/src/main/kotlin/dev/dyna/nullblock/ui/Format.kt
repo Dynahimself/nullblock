@@ -50,6 +50,9 @@ fun whenPlayed(ms: Long, now: Long = System.currentTimeMillis(), zone: ZoneId = 
     }
 }
 
+/** Modes with finished chrome. ZEN joins with its relief effect, BLITZ with its countdown. */
+val playableModes = listOf(GameMode.PURE, GameMode.PURE_DAILY, GameMode.FLUX)
+
 val GameMode.label: String get() = if (this == GameMode.PURE_DAILY) "DAILY" else name
 
 /** Catalog IDs are width by height, e.g. LINE_1x4 becomes "Line 1×4". */

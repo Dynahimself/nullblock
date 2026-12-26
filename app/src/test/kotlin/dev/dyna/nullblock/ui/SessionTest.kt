@@ -193,6 +193,68 @@ class SessionTest : GraphTest() {
         assertEquals(saved, SnapshotCodec.encode(runBlocking { g.telemetry.resume(GameMode.FLUX) }!!.snapshot()))
     }
 
+    private fun AppGraph.blitz() {
+        session.switchMode(GameMode.BLITZ)
+        settle()
+        repeat(2) { move() }
+    }
+
+    private fun AppGraph.assertTimedOutOnce(game: GameEngine) {
+        assertEquals(DeathReason.TIME_UP, game.deathReason)
+        assertEquals(game.score, session.report!!.score)
+        assertEquals(1, this@SessionTest.feedback.sounds.count { it == Sfx.GAME_OVER })
+        assertNull(session.grab(0))
+        session.checkpoint()
+        session.forfeit()
+        val run = runBlocking {
+            telemetry.flush()
+            assertNull(telemetry.resume(GameMode.BLITZ))
+            telemetry.runs().single()
+        }
+        assertEquals(DeathReason.TIME_UP, run.deathReason)
+        assertEquals(2, run.moves)
+        // The full bank plus all time won back, and not a millisecond of the overrun.
+        val won = 90_000L - game.activePlayMs
+        assertTrue("$won", won <= 0)
+        assertEquals(game.activePlayMs, run.activePlayMs)
+        assertNull(session.notice)
+    }
+
+    @Test fun blitzEndsWhenTheClockRunsOutDuringADrag() {
+        val g = graph("blitzdrag")
+        g.blitz()
+        val game = g.session.engine!!
+        val left = game.blitzRemainingMs
+        now += left - 200
+        val (slot, at) = bot.choose(game)!!
+        val before = SnapshotCodec.encode(game.snapshot().copy(totals = RunTotals(), blitzRemainingMs = 0, completed = false))
+        assertNotNull(g.session.grab(slot))
+        now += 5_000
+        assertFalse("too late", g.session.drop(slot, at / 8, at % 8, 0))
+        val after = game.snapshot().copy(totals = RunTotals(), blitzRemainingMs = 0, completed = false)
+        assertEquals("the board is as it was", before, SnapshotCodec.encode(after))
+        g.assertTimedOutOnce(game)
+    }
+
+    @Test fun blitzClockStopsWhilePausedAndExpiresOnTheWayOut() {
+        val g = graph("blitzpause")
+        g.blitz()
+        val game = g.session.engine!!
+        now += 1_000
+        g.session.setResumed(false)
+        val left = game.blitzRemainingMs
+        now += 3_600_000
+        g.session.setResumed(true)
+        now += left - 1
+        g.session.setVisible(false)
+        assertEquals("one tick to go", 1L, game.blitzRemainingMs)
+        assertNull(g.session.report)
+        g.session.setVisible(true)
+        now += 60_000
+        g.session.setResumed(false)
+        g.assertTimedOutOnce(game)
+    }
+
     @Test fun seedFieldAcceptsPastesAndRejectsHalfCodes() {
         val code = SeedCode.encode(seedOf(77))
         assertEquals(code, formatSeed(code))

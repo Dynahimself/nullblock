@@ -95,6 +95,8 @@ fun ModeBadge(mode: GameMode, suffix: String = "") {
         GameMode.PURE -> p.blocks[0]
         GameMode.PURE_DAILY -> p.blocks[6]
         GameMode.FLUX -> p.blocks[7]
+        GameMode.ZEN -> p.blocks[4]
+        GameMode.BLITZ -> p.blocks[2]
     }
     Row(Modifier.background(p.wash(tint, .16f), RoundedCornerShape(7.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {

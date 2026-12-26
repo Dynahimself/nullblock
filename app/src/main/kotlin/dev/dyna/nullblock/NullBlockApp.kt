@@ -7,6 +7,7 @@ import dev.dyna.nullblock.audio.DeviceFeedback
 import dev.dyna.nullblock.audio.GameFeedback
 import dev.dyna.nullblock.audio.HapticEngine
 import dev.dyna.nullblock.audio.SoundEngine
+import dev.dyna.nullblock.data.CrystalTelemetryRepository
 import dev.dyna.nullblock.data.NullBlockDatabase
 import dev.dyna.nullblock.data.SettingsRepository
 import dev.dyna.nullblock.data.TelemetryRepository
@@ -17,7 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 
-/** Process-wide singletons. The database has exactly one writer, so it has exactly one owner. */
+/** Process-wide singletons. The database has exactly one writer thread, so it has exactly one owner. */
 class NullBlockApp : Application() {
     val graph by lazy { AppGraph(this) }
 }
@@ -29,7 +30,9 @@ class AppGraph(
     clock: () -> Long = SystemClock::elapsedRealtime
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    val telemetry = TelemetryRepository(NullBlockDatabase(context, database))
+    private val helper = NullBlockDatabase(context, database)
+    val telemetry = TelemetryRepository(helper)
+    val crystalTelemetry = CrystalTelemetryRepository(helper)
     val settings = SettingsRepository(context)
     val sound = SoundEngine(context, settings.settings, scope)
     val haptics = HapticEngine(context, settings.settings)
@@ -41,6 +44,7 @@ class AppGraph(
         scope.cancel()
         sound.release()
         haptics.cancel()
+        crystalTelemetry.close()
         telemetry.close()
     }
 }

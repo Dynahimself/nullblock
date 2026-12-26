@@ -26,7 +26,7 @@ data class MoveRecord(
     }
 }
 
-enum class ModeFilter { ALL, PURE, PURE_DAILY, FLUX }
+enum class ModeFilter { ALL, PURE, PURE_DAILY, FLUX, ZEN, BLITZ }
 enum class TimeWindow { TODAY, DAYS_7, DAYS_30, ALL_TIME }
 
 /** Runs belong to the local calendar day they started. Windows include today. */
@@ -35,14 +35,22 @@ data class StatsFilter(
     val mode: ModeFilter = ModeFilter.ALL, val window: TimeWindow = TimeWindow.ALL_TIME,
     val zone: ZoneId = ZoneId.systemDefault(), val today: LocalDate = LocalDate.now(zone)
 ) {
-    internal val where: String
+    private val scope = RunScope(if (mode == ModeFilter.ALL) null else mode.name, window, zone, today)
+    internal val where get() = scope.where
+    internal fun argsThrough(last: Long) = scope.argsThrough(last)
+    internal fun hour(ms: Long) = scope.hour(ms)
+}
+
+/** SQL form of a filter. Both games share it, so a day or a window means the same thing in each. */
+internal class RunScope(mode: String?, window: TimeWindow, private val zone: ZoneId, today: LocalDate) {
+    val where: String
     private val args: Array<String>
     init {
         val clauses = mutableListOf("r.is_completed=1")
         val params = mutableListOf<String>()
-        if (mode != ModeFilter.ALL) {
+        if (mode != null) {
             clauses += "r.mode=?"
-            params += mode.name
+            params += mode
         }
         val days = when (window) {
             TimeWindow.TODAY -> 1L
@@ -60,9 +68,9 @@ data class StatsFilter(
         args = params.toTypedArray()
     }
 
-    internal fun argsThrough(last: Long) = args + last.toString()
+    fun argsThrough(last: Long) = args + last.toString()
 
-    internal fun hour(ms: Long): Int {
+    fun hour(ms: Long): Int {
         // Apply the actual offset at each instant, including DST folds and
         // fractional-hour zones, without building a ZonedDateTime per move.
         val instant = Instant.ofEpochMilli(ms)
@@ -93,7 +101,9 @@ data class PieceMasteryStat(val pieceId: String, val draws: Long, val placements
 @Immutable
 data class RunSummaryItem(val runId: String, val mode: GameMode, val seedCode: String, val dailyDate: LocalDate?,
     val startedAtMs: Long, val endedAtMs: Long, val activePlayMs: Long, val score: Long, val moves: Int,
-    val lines: Int, val bestStreak: Int, val perfectClears: Int, val deathPieceId: String)
+    val lines: Int, val bestStreak: Int, val perfectClears: Int, val deathPieceId: String,
+    /** Null for runs finished before v2.0.0, which did not record a reason. */
+    val deathReason: DeathReason? = null, val zenReliefs: Int = 0)
 data class RunPace(val moves: Int, val thinkMs: Long, val missedClears: Int) {
     val avgThinkMs get() = if (moves == 0) 0.0 else thinkMs.toDouble() / moves
 }

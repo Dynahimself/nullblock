@@ -28,6 +28,8 @@ class Palette(
     val success: Color,
     val warning: Color,
     val blocks: List<Color>,
+    /** Order matches CrystalColor: ruby, amber, emerald, sapphire, amethyst, quartz. */
+    val crystals: List<Color>,
     /** Adds a distinct inner mark to every block hue so identity never rests on colour alone. */
     val patternCues: Boolean = false
 ) {
@@ -37,6 +39,9 @@ class Palette(
     val shades = blocks.map { lerp(it, Color.Black, .42f) }
     val facets = blocks.map { lerp(it, Color.White, .17f) }
     val wireFills = blocks.map { lerp(it, crust, .82f) }
+    val crystalHighlights = crystals.map { lerp(it, Color.White, .58f) }
+    val crystalShades = crystals.map { lerp(it, Color.Black, .46f) }
+    val crystalFacets = crystals.map { lerp(it, Color.White, .24f) }
 
     fun wash(color: Color, amount: Float) = lerp(card, color, amount)
 }
@@ -52,7 +57,8 @@ private val mocha = Palette(
     data = Color(0xFF94E2D5), danger = Color(0xFFF38BA8), success = Color(0xFFA6E3A1),
     warning = Color(0xFFF9E2AF),
     blocks = hues(0xFF94E2D5, 0xFFB4BEFE, 0xFFFAB387, 0xFFF5C2E7, 0xFFA6E3A1, 0xFF89B4FA,
-        0xFFF9E2AF, 0xFFCBA6F7)
+        0xFFF9E2AF, 0xFFCBA6F7),
+    crystals = hues(0xFFF38BA8, 0xFFFAB387, 0xFFA6E3A1, 0xFF89B4FA, 0xFFCBA6F7, 0xFF94E2D5)
 )
 
 private val amoled = Palette(
@@ -63,7 +69,8 @@ private val amoled = Palette(
     data = Color(0xFF00D9B8), danger = Color(0xFFFF5C7A), success = Color(0xFF3DDC68),
     warning = Color(0xFFFFC928),
     blocks = hues(0xFF00D9B8, 0xFF8C9BFF, 0xFFFF8A3D, 0xFFFF6FC4, 0xFF3DDC68, 0xFF2F9BFF,
-        0xFFFFC928, 0xFFB566FF)
+        0xFFFFC928, 0xFFB566FF),
+    crystals = hues(0xFFFF4D6D, 0xFFFFA03D, 0xFF3DDC68, 0xFF2F9BFF, 0xFFB566FF, 0xFF4DEBE0)
 )
 
 private val nord = Palette(
@@ -74,7 +81,8 @@ private val nord = Palette(
     data = Color(0xFF8FBCBB), danger = Color(0xFFE0757F), success = Color(0xFFA3BE8C),
     warning = Color(0xFFEBCB8B),
     blocks = hues(0xFF8FBCBB, 0xFF81A1C1, 0xFFD08770, 0xFFBF616A, 0xFFA3BE8C, 0xFF5E81AC,
-        0xFFEBCB8B, 0xFFB48EAD)
+        0xFFEBCB8B, 0xFFB48EAD),
+    crystals = hues(0xFFD0626D, 0xFFE39A6F, 0xFFA3BE8C, 0xFF6F97C6, 0xFFB48EAD, 0xFF9AD4DC)
 )
 
 private val contrast = Palette(
@@ -86,6 +94,7 @@ private val contrast = Palette(
     warning = Color(0xFFFFE600),
     blocks = hues(0xFF00F5D4, 0xFFD6DEFF, 0xFFFF8A00, 0xFFFF5CC8, 0xFF3DFF4E, 0xFF3D9BFF,
         0xFFFFE600, 0xFFB98CFF),
+    crystals = hues(0xFFFF4D5E, 0xFFFFA800, 0xFF3DFF4E, 0xFF3D8BFF, 0xFFD08CFF, 0xFFB8FFF6),
     patternCues = true
 )
 
