@@ -20,6 +20,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import dev.dyna.nullblock.data.BoardSurface
+import dev.dyna.nullblock.data.WordTileStyle
 import dev.dyna.nullblock.ui.game.BoardCallout
 import dev.dyna.nullblock.ui.theme.LocalPalette
 import dev.dyna.nullblock.ui.theme.Palette
@@ -138,18 +140,36 @@ private fun Modifier.wordInput(session: WordSession, touch: WordTouch, geometry:
 
 // Drawing
 
-/** The recessed page. A fine dot at every crossing keeps rows and columns apart without boxing the letters in. */
+/** Everything a letter stands on: the player's board surface, and the player's tiles on top of it. */
 internal fun DrawScope.letterWell(art: WordArt, g: WordGeometry, density: Float) {
     val p = art.palette
-    val corner = CornerRadius(g.corner)
-    drawRoundRect(p.well, Offset(g.wellLeft, g.wellTop), Size(g.well, g.well), corner)
-    drawRoundRect(p.hairline, Offset(g.wellLeft, g.wellTop), Size(g.well, g.well), corner, art.rim)
-    for (row in 1 until g.size) for (col in 1 until g.size)
-        drawCircle(p.raised, .9f * density, Offset(g.boardLeft + col * g.cell, g.boardTop + row * g.cell), alpha = .8f)
+    val floor = art.floor
+    val bare = art.tiles.style == WordTileStyle.CLEAN_INK
+    with(floor) { well(g.wellLeft, g.wellTop, g.well, g.corner) }
+    if (!bare) {
+        for (i in 0 until g.size * g.size) with(art.tiles) {
+            tile(g.boardLeft + i % g.size * g.cell, g.boardTop + i / g.size * g.cell, i, (i / g.size + i % g.size) % 2 == 1)
+        }
+        return
+    }
+    when (floor.surface) {
+        // The open page. A fine dot at every crossing keeps rows and columns apart without boxing the letters in.
+        BoardSurface.RECESSED -> {
+            val rim = density
+            if (p.isLight) drawRoundRect(art.page, Offset(g.wellLeft + rim, g.wellTop + rim), Size(g.well - 2 * rim, g.well - 2 * rim),
+                CornerRadius(g.corner - rim))
+            for (row in 1 until g.size) for (col in 1 until g.size)
+                drawCircle(p.raised, .9f * density, Offset(g.boardLeft + col * g.cell, g.boardTop + row * g.cell), alpha = .8f)
+        }
+        BoardSurface.CHECKER -> for (i in 0 until g.size * g.size) with(floor) {
+            slot(g.boardLeft, g.boardTop, i % g.size, i / g.size, g.cell)
+        }
+        BoardSurface.SOFT_GLOW -> with(floor) { lines(g.boardLeft, g.boardTop, g.size, g.cell) }
+    }
 }
 
 internal fun DrawScope.letters(grid: WordGrid, art: WordArt, g: WordGeometry) {
-    val color = art.palette.text
+    val color = art.tiles.ink
     with(art.letters) { for (i in 0 until g.size * g.size) letter(grid.letter(i), g.centerX(i), g.centerY(i), color) }
 }
 
@@ -177,7 +197,7 @@ private fun spent(engine: WordEngine, cell: Int): Boolean {
 
 internal fun DrawScope.foundPill(path: WordPath, slot: Int, alpha: Float, art: WordArt, g: WordGeometry) {
     val hue = art.palette.blocks[slot]
-    along(path, 0f, path.length - 1f, WordArt.FOUND, hue, .24f * alpha, art, g)
+    along(path, 0f, path.length - 1f, WordArt.FOUND, hue, WordArt.PILL * alpha, art, g)
     along(path, 0f, path.length - 1f, WordArt.FOUND, hue, .85f * alpha, art, g, art.edge)
 }
 
@@ -193,7 +213,7 @@ private fun DrawScope.closing(fx: WordFxController, now: Float, art: WordArt, g:
     }
     val swell = WordArt.LIVE + (WordArt.FOUND - WordArt.LIVE) * t
     along(fx.found, 0f, end, swell, p.accent, .3f * (1 - t), art, g)
-    along(fx.found, 0f, end * t, swell, hue, .24f + .3f * (1 - t), art, g)
+    along(fx.found, 0f, end * t, swell, hue, WordArt.PILL + .3f * (1 - t), art, g)
     along(fx.found, 0f, end * t, swell, hue, .85f, art, g, art.edge)
 }
 
@@ -233,7 +253,7 @@ internal fun DrawScope.capsule(touch: WordTouch, art: WordArt, g: WordGeometry) 
     val p = art.palette
     val counts = path.length >= WordFairnessSpec.minSwipe
     val tint = if (counts) p.accent else p.subtext
-    along(path, 0f, touch.reach, WordArt.LIVE, tint, if (counts) .34f else .22f, art, g)
+    along(path, 0f, touch.reach, WordArt.LIVE, tint, if (counts) WordArt.SWIPE else .22f, art, g)
     along(path, 0f, touch.reach, WordArt.LIVE, tint, .95f, art, g, art.edge)
 }
 

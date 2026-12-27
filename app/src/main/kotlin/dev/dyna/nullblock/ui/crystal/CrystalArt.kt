@@ -8,100 +8,52 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import dev.dyna.nullblock.crystal.CrystalColor
-import dev.dyna.nullblock.crystal.CrystalCut
 import dev.dyna.nullblock.crystal.CrystalSpecial
+import dev.dyna.nullblock.data.CrystalStyle
+import dev.dyna.nullblock.data.GemPreset
+import dev.dyna.nullblock.data.GemShape
 import dev.dyna.nullblock.ui.theme.LocalCrystalGlyphs
+import dev.dyna.nullblock.ui.theme.LocalCrystalStyle
+import dev.dyna.nullblock.ui.theme.LocalGemShapes
 import dev.dyna.nullblock.ui.theme.LocalPalette
 import dev.dyna.nullblock.ui.theme.Palette
 import kotlin.math.PI
 import kotlin.math.cos
-import kotlin.math.hypot
+import kotlin.math.floor
+import kotlin.math.round
 import kotlin.math.sin
 
-/** How a facet meets the light, which always falls from the upper left. */
-private enum class Tone { HIGH, LIT, BODY, DIM, DARK }
+/** The side of a pixel gem, in pixels. */
+private const val GRID = 12
+/** The gilt wall of a pin. */
+private const val WALL = .052f
 
-/**
- * One cut as flat paths, one per tone, so a gem costs a handful of fills however many facets it
- * has. Coordinates run from -0.5 to 0.5 about the gem's centre, y down.
- */
-private class Cut(private val art: CrystalArt) {
-    val outline = Path()
-    val tones = Array(Tone.entries.size) { Path() }
-    /** The arrises between facets. */
-    val ridges = Path()
-
-    fun outline(p: FloatArray) = outline.poly(p)
-    fun facet(tone: Tone, vararg p: Float) {
-        if (tone != Tone.BODY) tones[tone.ordinal].poly(p)
-        ridges.poly(p)
-    }
-
-    private fun Path.poly(p: FloatArray) {
-        moveTo(art.at(p[0]), art.at(p[1]))
-        for (i in 2 until p.size step 2) lineTo(art.at(p[i]), art.at(p[i + 1]))
-        close()
-    }
-
-    /** The ring of facets between [outer] and [inner], shaded by the way each edge faces. */
-    fun ring(outer: FloatArray, inner: FloatArray, softer: Boolean = false) {
-        for (i in outer.indices step 2) {
-            val j = (i + 2) % outer.size
-            val nx = outer[j + 1] - outer[i + 1]
-            val ny = outer[i] - outer[j]
-            val lit = (nx * -.5f + ny * -.866f) / hypot(nx, ny)
-            val tone = when {
-                lit > .7f -> Tone.HIGH
-                lit > .1f -> Tone.LIT
-                lit > -.4f -> Tone.BODY
-                lit > -.8f -> Tone.DIM
-                else -> Tone.DARK
-            }
-            facet(if (!softer) tone else if (tone == Tone.HIGH) Tone.LIT else if (tone == Tone.DARK) Tone.DIM else tone,
-                outer[i], outer[i + 1], outer[j], outer[j + 1], inner[j], inner[j + 1], inner[i], inner[i + 1])
-        }
-    }
-
-    /** The flat top of the stone. Its upper left half mirrors the light. */
-    fun table(p: FloatArray) {
-        facet(Tone.LIT, *p)
-        val n = p.size / 2
-        // The lit half starts at the vertex furthest up and left.
-        val first = (0 until n).minBy { p[it * 2] + p[it * 2 + 1] * 1.2f }
-        val half = FloatArray((n / 2 + 1) * 2)
-        for (k in 0..n / 2) {
-            val v = (first - n / 4 + k + n) % n
-            half[k * 2] = p[v * 2]
-            half[k * 2 + 1] = p[v * 2 + 1]
-        }
-        tones[Tone.HIGH.ordinal].poly(half)
-    }
-}
-
-private fun FloatArray.scaled(by: Float, cy: Float = 0f) = FloatArray(size) { if (it % 2 == 0) this[it] * by else cy + (this[it] - cy) * by }
-
-private fun radial(n: Int, radius: Float, start: Double, cy: Float = 0f) = FloatArray(n * 2) {
-    val a = start + it / 2 * 2 * PI / n
-    if (it % 2 == 0) (radius * cos(a)).toFloat() else cy + (radius * sin(a)).toFloat()
-}
+/** One fill or line of a finished stone, already placed and coloured. */
+private class Layer(val path: Path, val color: Color, val alpha: Float = 1f, val stroke: Stroke? = null, val brush: Brush? = null, val drop: Float = 0f)
 
 /**
  * Every path and stroke for one skin at one cell size. All of it is laid out for a cell of [cell]
  * pixels at the origin and moved or scaled by the canvas, so drawing a board allocates nothing.
- * Six silhouettes carry the hue on their own. Colour only confirms it.
+ * Six silhouettes, one per colour and all of the player's choosing, carry the hue on their own.
  */
 @Stable
-class CrystalArt(val palette: Palette, val cell: Float) {
+class CrystalArt(val palette: Palette, val cell: Float, val style: CrystalStyle = CrystalStyle.FACETED,
+    val shapes: List<GemShape> = GemPreset.CLASSIC.shapes) {
     private val b = cell * .88f
     private val mid = cell / 2
     // Not "center": inside a DrawScope that name means the middle of the whole canvas.
@@ -110,92 +62,216 @@ class CrystalArt(val palette: Palette, val cell: Float) {
     private fun spot(x: Float, y: Float) = Offset(at(x), at(y))
 
     private val arris = Stroke((b * .016f).coerceAtLeast(.75f), join = StrokeJoin.Round)
+    private val hem = Stroke((b * .03f).coerceAtLeast(1f), join = StrokeJoin.Round)
     private val rim = Stroke((b * .045f).coerceAtLeast(1f), join = StrokeJoin.Round)
+    private val groove = Stroke((b * .032f).coerceAtLeast(1f), cap = StrokeCap.Round)
     private val band = Stroke(b * .075f)
     private val seat = Stroke(b * .1f, cap = StrokeCap.Round, join = StrokeJoin.Round)
     private val tick = Stroke(b * .06f, cap = StrokeCap.Round)
     private val tickSeat = Stroke(b * .13f, cap = StrokeCap.Round)
 
-    private val cuts = Array(CrystalColor.entries.size) { cut(CrystalColor.entries[it].cut) }
+    // Pixels are whole device pixels wherever one is big enough to see.
+    private val dot = (cell * .92f / GRID).let { if (it >= 3f) floor(it) else it }
+    private val margin = ((cell - dot * GRID) / 2).let { if (dot >= 3f) floor(it) else it }
 
-    private fun cut(kind: CrystalCut) = Cut(this).apply {
-        when (kind) {
-            // Brilliant, seen from the side: crown, girdle and a deep pavilion.
-            CrystalCut.DIAMOND -> {
-                outline(floatArrayOf(-.28f, -.4f, .28f, -.4f, .5f, -.13f, 0f, .47f, -.5f, -.13f))
-                facet(Tone.LIT, -.5f, -.13f, -.28f, -.4f, -.2f, -.13f)
-                facet(Tone.HIGH, -.28f, -.4f, 0f, -.4f, -.2f, -.13f)
-                facet(Tone.LIT, 0f, -.4f, .2f, -.13f, -.2f, -.13f)
-                facet(Tone.BODY, 0f, -.4f, .28f, -.4f, .2f, -.13f)
-                facet(Tone.DIM, .28f, -.4f, .5f, -.13f, .2f, -.13f)
-                facet(Tone.BODY, -.5f, -.13f, -.2f, -.13f, 0f, .47f)
-                facet(Tone.LIT, -.2f, -.13f, .2f, -.13f, 0f, .47f)
-                facet(Tone.DARK, .2f, -.13f, .5f, -.13f, 0f, .47f)
-            }
-            CrystalCut.HEX -> {
-                val edge = radial(6, .495f, -PI / 2)
-                outline(edge)
-                ring(edge, edge.scaled(.6f))
-                table(edge.scaled(.6f))
-            }
-            // A pear: one sharp tip over a round belly.
-            CrystalCut.TEARDROP -> {
-                val edge = FloatArray(20)
-                edge[1] = -.5f
-                for (i in 0..8) {
-                    val a = Math.toRadians(-33.0 + 246.0 * i / 8)
-                    edge[2 + i * 2] = (.355 * cos(a)).toFloat()
-                    edge[3 + i * 2] = .125f + (.355 * sin(a)).toFloat()
-                }
-                outline(edge)
-                ring(edge, edge.scaled(.55f, .1f))
-                table(edge.scaled(.55f, .1f))
-            }
-            // Step cut: a square stone with cropped corners and concentric terraces.
-            CrystalCut.OCTAGON -> {
-                val edge = floatArrayOf(-.25f, -.45f, .25f, -.45f, .45f, -.25f, .45f, .25f, .25f, .45f, -.25f, .45f,
-                    -.45f, .25f, -.45f, -.25f)
-                outline(edge)
-                ring(edge, edge.scaled(.74f))
-                ring(edge.scaled(.74f), edge.scaled(.46f), softer = true)
-                table(edge.scaled(.46f))
-            }
-            // A natural prism standing on its point, three faces towards the viewer.
-            CrystalCut.PRISM_BAR -> {
-                outline(floatArrayOf(-.02f, -.5f, .29f, -.27f, .29f, .24f, .02f, .5f, -.29f, .24f, -.29f, -.27f))
-                facet(Tone.HIGH, -.29f, -.27f, -.02f, -.5f, -.12f, -.18f)
-                facet(Tone.LIT, -.02f, -.5f, .13f, -.18f, -.12f, -.18f)
-                facet(Tone.DIM, -.02f, -.5f, .29f, -.27f, .13f, -.18f)
-                facet(Tone.LIT, -.29f, -.27f, -.12f, -.18f, -.12f, .3f, -.29f, .24f)
-                facet(Tone.HIGH, -.12f, -.18f, -.03f, -.18f, -.12f, .12f)
-                facet(Tone.BODY, -.12f, -.18f, .13f, -.18f, .13f, .3f, -.12f, .3f)
-                facet(Tone.DARK, .13f, -.18f, .29f, -.27f, .29f, .24f, .13f, .3f)
-                facet(Tone.BODY, -.29f, .24f, -.12f, .3f, .02f, .5f)
-                facet(Tone.DIM, -.12f, .3f, .13f, .3f, .02f, .5f)
-                facet(Tone.DARK, .13f, .3f, .29f, .24f, .02f, .5f)
-            }
-            CrystalCut.STAR -> {
-                val cy = .035f
-                val tips = radial(5, .53f, -PI / 2, cy)
-                val dents = radial(5, .285f, -PI / 2 + PI / 5, cy)
-                val edge = FloatArray(20)
-                for (i in 0..4) {
-                    tips.copyInto(edge, i * 4, i * 2, i * 2 + 2)
-                    dents.copyInto(edge, i * 4 + 2, i * 2, i * 2 + 2)
-                }
-                outline(edge)
-                val heart = radial(5, .15f, -PI / 2 + PI / 5, cy)
-                val spokes = radial(5, .15f, -PI / 2, cy)
-                val core = FloatArray(20)
-                for (i in 0..4) {
-                    spokes.copyInto(core, i * 4, i * 2, i * 2 + 2)
-                    heart.copyInto(core, i * 4 + 2, i * 2, i * 2 + 2)
-                }
-                ring(edge, core)
-                table(core)
+    /** Each cut on its first appearance and kept from then on. A lone glyph never pays for the other five. */
+    private val stones = Array(CrystalColor.entries.size) {
+        lazy(LazyThreadSafetyMode.NONE) {
+            when (style) {
+                CrystalStyle.FACETED -> faceted(it)
+                CrystalStyle.GLOSSY_CANDY -> candy(it)
+                CrystalStyle.ENAMEL_PIN -> enamel(it)
+                CrystalStyle.HOLO_PRISM -> holo(it)
+                CrystalStyle.PIXEL_GEM -> pixel(it)
+                CrystalStyle.MINIMAL_SILK -> silk(it)
             }
         }
     }
+    private val hollow = BooleanArray(stones.size) { shapes[it].hollow }
+
+    private fun trace(loops: List<FloatArray>) = Path().apply { loops.forEach { poly(it, ::at) } }
+
+    /**
+     * The side of each part that faces [lx], [ly], up to [width] thick: what is left when a copy of the
+     * part slides away from there. It tapers wherever the outline turns, and can never leave the stone.
+     */
+    private fun wrap(loops: List<FloatArray>, width: Float, lx: Float, ly: Float) = Path().apply {
+        for (loop in loops) if (loop.size >= 6) {
+            val part = trace(listOf(loop))
+            val away = Path().apply { addPath(part, Offset(-lx * width * b, -ly * width * b)) }
+            val rest = Path()
+            if (rest.op(part, away, PathOperation.Difference)) addPath(rest)
+        }
+    }
+
+    /** The dark edge a stone shows underneath, and its own hue on top. */
+    private fun MutableList<Layer>.ground(i: Int, outline: Path) {
+        add(Layer(outline, palette.crystalShades[i], drop = b * .05f))
+        add(Layer(outline, palette.crystals[i]))
+    }
+    private fun MutableList<Layer>.cue(outline: Path) {
+        if (palette.patternCues) add(Layer(outline, palette.specular, stroke = arris))
+    }
+    /** The ribs of a shell, the band of a crown and the [veins] of petals and leaves, on a surface without facets. */
+    private fun MutableList<Layer>.fold(i: Int, line: Color, alpha: Float, veins: Boolean) {
+        val shape = shapes[i]
+        val lines = if (veins || shape == GemShape.SHELL || shape == GemShape.CROWN) shape.grooves() else emptyList()
+        if (lines.isNotEmpty()) add(Layer(Path().apply {
+            for (from in lines) {
+                moveTo(at(from[0]), at(from[1]))
+                lineTo(at(from[2]), at(from[3]))
+            }
+        }, line, alpha, groove))
+        // Where light already runs along every petal, more lines would only crowd it. A golden eye says flower at any size.
+        if (!veins && shape == GemShape.BLOSSOM) {
+            add(Layer(Path().apply { addOval(Rect(pivot, b * .105f)) }, palette.crystalShades[i]))
+            add(Layer(Path().apply { addOval(Rect(pivot, b * .078f)) }, palette.novaMark))
+        }
+    }
+
+    private fun faceted(i: Int) = buildList {
+        val p = palette
+        val cut = Cut(shapes[i], ::at)
+        ground(i, cut.outline)
+        add(Layer(cut.tones[Tone.DIM.ordinal], p.crystalShades[i], .42f))
+        add(Layer(cut.tones[Tone.DARK.ordinal], p.crystalShades[i], .84f))
+        add(Layer(cut.tones[Tone.LIT.ordinal], p.crystalFacets[i]))
+        add(Layer(cut.tones[Tone.HIGH.ordinal], p.crystalHighlights[i]))
+        add(Layer(cut.ridges, p.crystalHighlights[i], .5f, arris))
+        cue(cut.outline)
+    }.toTypedArray()
+
+    /** Boiled sugar: light pools low inside it, and wraps round the shoulder it falls on. */
+    private fun candy(i: Int) = buildList {
+        val p = palette
+        val hue = p.crystals[i]
+        val loops = shapes[i].softLoops()
+        val outline = trace(loops)
+        val reach = if (shapes[i].slender) .62f else 1f
+        add(Layer(outline, p.crystalShades[i], drop = b * .055f))
+        add(Layer(outline, hue, brush = Brush.radialGradient(0f to p.lit(hue, .42f), .5f to hue, 1f to p.shaded(hue, .3f),
+            center = spot(.08f, .16f), radius = b * .66f)))
+        add(Layer(wrap(loops.map { it.inset(.035f) }, .06f, .5f, .866f), p.lit(hue, .55f), .55f))
+        val shoulder = loops.map { it.inset(.055f) }
+        add(Layer(wrap(shoulder, .13f * reach, -.6f, -.8f), p.crystalHighlights[i], .5f))
+        add(Layer(wrap(shoulder, .06f * reach, -.6f, -.8f), p.specular, .92f))
+        fold(i, p.crystalShades[i], .6f, veins = false)
+        cue(outline)
+    }.toTypedArray()
+
+    /** A lapel pin: a raised gilt wall around one flat pool of glaze. */
+    private fun enamel(i: Int) = buildList {
+        val p = palette
+        val loops = shapes[i].softLoops()
+        val outline = trace(loops)
+        val glaze = loops.map { it.inset(WALL) }
+        val field = trace(glaze)
+        add(Layer(outline, p.shaded(p.gilt, .5f), drop = b * .045f))
+        add(Layer(outline, p.gilt))
+        add(Layer(wrap(loops, WALL, -.6f, -.8f), p.lit(p.gilt, .6f)))
+        add(Layer(wrap(loops, WALL, .6f, .8f), p.shaded(p.gilt, .26f)))
+        add(Layer(field, p.crystals[i]))
+        add(Layer(wrap(glaze, if (shapes[i].slender) .05f else .1f, .5f, .866f), p.crystalShades[i], .5f))
+        // The slash rides across the whole badge, so every part of a paw or crown catches the same light.
+        add(Layer(trace(glaze.map { it.band(-.3f, -.16f, .74f, .67f) } + glaze.map { it.band(-.11f, -.07f, .74f, .67f) }), p.specular, .62f))
+        // Cloisons: the same gold that walls the badge also parts its colours.
+        fold(i, p.gilt, 1f, veins = false)
+        add(Layer(field, p.shaded(p.gilt, .55f), .6f, arris))
+        cue(outline)
+    }.toTypedArray()
+
+    /**
+     * Foil under glass. One sheen runs cold and one warm, and the cut's own arrises break them up. In the
+     * dark the foil shines. On paper it is ink, its hue drifting inside a dark edge, and light is kept to a glint.
+     */
+    private fun holo(i: Int) = buildList {
+        val p = palette
+        val cut = Cut(shapes[i], ::at)
+        val loops = shapes[i].loops()
+        val cold = p.crystalCold[i]
+        val warm = p.crystalWarm[i]
+        ground(i, cut.outline)
+        fun sheen(tone: Color, alpha: Float, vararg edges: Float) =
+            add(Layer(trace(edges.toList().chunked(2).flatMap { (from, to) -> loops.map { it.band(from, to, .6f, .8f) } }), tone, alpha))
+        if (p.isLight) {
+            val body = p.crystalFoil[i]
+            add(Layer(cut.outline, body, brush = Brush.linearGradient(0f to cold, .2f to body, .42f to warm, .58f to body, .8f to cold,
+                1f to p.crystalShades[i], start = spot(-.33f, -.44f), end = spot(.33f, .44f))))
+            add(Layer(cut.tones[Tone.HIGH.ordinal], p.specular, .1f))
+            add(Layer(cut.tones[Tone.DIM.ordinal], p.crystalShades[i], .22f))
+            add(Layer(cut.tones[Tone.DARK.ordinal], p.crystalShades[i], .5f))
+            // One glint and its echo. As through any prism, white light leaves it with a cold edge and a warm one.
+            sheen(p.lit(p.prism, .4f), 1f, -.26f, -.236f, .118f, .13f)
+            sheen(p.specular, .92f, -.236f, -.208f, .13f, .141f)
+            sheen(p.lit(p.amp, .4f), 1f, -.208f, -.184f, .141f, .153f)
+            add(Layer(cut.ridges, p.crystalHighlights[i], .5f, arris))
+            add(Layer(cut.outline, p.crystalShades[i], stroke = hem))
+            cue(cut.outline)
+            return@buildList
+        }
+        sheen(cold, 1f, -.6f, -.3f, .07f, .19f)
+        sheen(p.lit(cold, .55f), 1f, -.3f, -.24f, .19f, .215f)
+        sheen(warm, 1f, -.24f, -.1f, .215f, .33f)
+        sheen(p.lit(warm, .55f), 1f, -.1f, -.07f)
+        sheen(p.crystalShades[i], .5f, .33f, .7f)
+        add(Layer(cut.tones[Tone.HIGH.ordinal], p.specular, .34f))
+        add(Layer(cut.tones[Tone.DARK.ordinal], p.crystalShades[i], .4f))
+        add(Layer(cut.ridges, p.specular, .5f, arris))
+        cue(cut.outline)
+    }.toTypedArray()
+
+    /** Twelve by twelve. Edges that face the light are bright, edges that face away are dark, and nothing is smooth. */
+    private fun pixel(i: Int) = buildList {
+        val p = palette
+        val rows = shapes[i].pixels
+        fun stone(x: Int, y: Int) = y in rows.indices && x in rows[y].indices && rows[y][x] != '.'
+        fun mosaic(pick: (Int, Int) -> Boolean) = Path().apply {
+            for (y in rows.indices) {
+                var x = 0
+                while (x < GRID) {
+                    if (!stone(x, y) || !pick(x, y)) { x++; continue }
+                    val from = x
+                    while (x < GRID && stone(x, y) && pick(x, y)) x++
+                    addRect(Rect(margin + from * dot, margin + y * dot, margin + x * dot, margin + (y + 1) * dot))
+                }
+            }
+        }
+        fun bright(x: Int, y: Int) = !stone(x, y - 1) || !stone(x - 1, y) && stone(x + 1, y)
+        fun dark(x: Int, y: Int) = !stone(x, y + 1) || !stone(x + 1, y) && stone(x - 1, y)
+        val all = mosaic { _, _ -> true }
+        add(Layer(all, p.crystalShades[i], drop = if (dot >= 3f) floor(dot * .7f) else dot * .7f))
+        add(Layer(all, p.crystals[i]))
+        add(Layer(mosaic { x, y -> dark(x, y) && !bright(x, y) }, p.crystalShades[i], .62f))
+        add(Layer(mosaic { x, y -> rows[y][x] == 'o' }, p.crystalShades[i], .62f))
+        add(Layer(mosaic { x, y -> bright(x, y) }, p.crystalHighlights[i]))
+        // White in the middle of a blossom would be a hole on a pale board.
+        add(Layer(mosaic { x, y -> rows[y][x] == '*' }, if (shapes[i] == GemShape.BLOSSOM) p.novaMark else p.specular))
+        val spark = spark(::stone)
+        add(Layer(mosaic { x, y -> y * GRID + x == spark }, p.specular))
+        if (p.patternCues) add(Layer(all, p.specular, stroke = arris))
+    }.toTypedArray()
+
+    /** The one bright pixel just inside the upper left shoulder, counted from the top left. */
+    private fun spark(stone: (Int, Int) -> Boolean): Int {
+        for (d in 0 until GRID * 2) for (y in 0..d) if (inside(d - y, y, stone)) return y * GRID + d - y
+        return -1
+    }
+    private fun inside(x: Int, y: Int, stone: (Int, Int) -> Boolean) = stone(x, y) && stone(x - 1, y) && stone(x, y - 1) && stone(x + 1, y) && stone(x, y + 1)
+
+    /** Satin: one slow fall of light and a soft edge. */
+    private fun silk(i: Int) = buildList {
+        val p = palette
+        val hue = p.crystals[i]
+        val loops = shapes[i].softLoops()
+        val outline = trace(loops)
+        add(Layer(outline, p.crystalShades[i], .7f, drop = b * .04f))
+        add(Layer(outline, hue, brush = Brush.linearGradient(0f to p.lit(hue, .34f), .5f to hue, 1f to p.shaded(hue, .22f),
+            start = spot(-.3f, -.45f), end = spot(.3f, .45f))))
+        fold(i, p.crystalShades[i], .6f, veins = true)
+        add(Layer(wrap(loops, .07f, -.5f, -.866f), p.crystalHighlights[i], .4f))
+        add(Layer(wrap(loops, .028f, -.5f, -.866f), p.crystalHighlights[i], .75f))
+        cue(outline)
+    }.toTypedArray()
 
     private val chevrons = Path().apply {
         for (s in intArrayOf(-1, 1)) {
@@ -238,12 +314,7 @@ class CrystalArt(val palette: Palette, val cell: Float) {
             close()
         }
     }
-    private val orb = Path().apply {
-        val p = radial(12, .475f, -PI / 2)
-        moveTo(at(p[0]), at(p[1]))
-        for (i in 2 until p.size step 2) lineTo(at(p[i]), at(p[i + 1]))
-        close()
-    }
+    private val orb = trace(listOf(radial(12, .475f, -PI / 2)))
     private val petals = Array(12) { i ->
         Path().apply {
             val a = -PI / 2 + i * PI / 6
@@ -287,8 +358,10 @@ class CrystalArt(val palette: Palette, val cell: Float) {
     /** Draws at [x], [y] scaled about the cell's own centre. [color] is a CrystalColor ordinal. */
     fun DrawScope.drawGem(x: Float, y: Float, color: Int, special: CrystalSpecial = CrystalSpecial.NONE,
         scale: Float = 1f, alpha: Float = 1f) {
+        // Pixel art may only ever stand on whole pixels, even while it falls.
+        val snap = style == CrystalStyle.PIXEL_GEM && scale == 1f && dot >= 3f
         withTransform({
-            translate(x, y)
+            if (snap) translate(round(x), round(y)) else translate(x, y)
             if (scale != 1f) scale(scale, scale, pivot)
         }) {
             if (special == CrystalSpecial.PRISM) prism(color, alpha) else {
@@ -304,18 +377,17 @@ class CrystalArt(val palette: Palette, val cell: Float) {
     }
 
     private fun DrawScope.stone(color: Int, alpha: Float) {
-        val p = palette
-        val cut = cuts[color]
-        val shade = p.crystalShades[color]
-        // The pavilion shows as a darker edge under the stone.
-        withTransform({ translate(0f, b * .05f) }) { drawPath(cut.outline, shade, alpha) }
-        drawPath(cut.outline, p.crystals[color], alpha)
-        drawPath(cut.tones[Tone.DIM.ordinal], shade, alpha * .42f)
-        drawPath(cut.tones[Tone.DARK.ordinal], shade, alpha * .84f)
-        drawPath(cut.tones[Tone.LIT.ordinal], p.crystalFacets[color], alpha)
-        drawPath(cut.tones[Tone.HIGH.ordinal], p.crystalHighlights[color], alpha)
-        drawPath(cut.ridges, p.crystalHighlights[color], alpha * .5f, arris)
-        if (p.patternCues) drawPath(cut.outline, p.specular, alpha, arris)
+        val layers = stones[color].value
+        for (i in layers.indices) {
+            val layer = layers[i]
+            if (layer.drop == 0f) layer(layer, alpha) else withTransform({ translate(0f, layer.drop) }) { layer(layer, alpha) }
+        }
+    }
+
+    private fun DrawScope.layer(layer: Layer, alpha: Float) {
+        val style = layer.stroke ?: Fill
+        if (layer.brush == null) drawPath(layer.path, layer.color, alpha * layer.alpha, style)
+        else drawPath(layer.path, layer.brush, alpha * layer.alpha, style)
     }
 
     /** A cleavage plane of light through the stone, open at the ends it will fire from. */
@@ -331,11 +403,16 @@ class CrystalArt(val palette: Palette, val cell: Float) {
     /** A core of the stone's own hue under pressure: ring, flare, and a tick at every corner it will reach. */
     private fun DrawScope.nova(color: Int, alpha: Float) {
         val p = palette
+        // A crescent or a paw has nothing in the middle, so the core brings a collar of stone along.
+        if (hollow[color]) {
+            drawCircle(p.crystalShades[color], b * .39f, pivot, alpha)
+            drawCircle(p.crystals[color], b * .37f, pivot, alpha)
+        }
         drawPath(ticks, p.plate, alpha, tickSeat)
-        drawPath(ticks, p.nova, alpha, tick)
+        drawPath(ticks, p.novaMark, alpha, tick)
         drawCircle(p.plate, b * .32f, pivot, alpha * .92f)
         drawCircle(p.crystalShades[color], b * .23f, pivot, alpha)
-        drawCircle(p.nova, b * .262f, pivot, alpha, band)
+        drawCircle(p.novaMark, b * .262f, pivot, alpha, band)
         drawPath(glint, p.ember, alpha)
         drawPath(flare, p.specular, alpha)
     }
@@ -355,10 +432,13 @@ class CrystalArt(val palette: Palette, val cell: Float) {
     }
 }
 
+/** The player's own gems at any size, each size cut once per theme and shared by everything that shows it. */
 @Composable
 fun rememberCrystalArt(cell: Float): CrystalArt {
     val palette = LocalPalette.current
-    return remember(palette, cell) { CrystalArt(palette, cell) }
+    val style = LocalCrystalStyle.current
+    val shapes = LocalGemShapes.current
+    return remember(palette, style, shapes, cell) { CrystalArt(palette, cell, style, shapes) }
 }
 
 /** One gem in a fixed square, for lists, rules and summaries. */

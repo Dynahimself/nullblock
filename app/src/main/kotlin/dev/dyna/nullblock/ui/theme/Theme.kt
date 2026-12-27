@@ -24,12 +24,15 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import dev.dyna.nullblock.data.AppSettings
-import dev.dyna.nullblock.data.BlockStyle
 import dev.dyna.nullblock.ui.crystal.CrystalArt
 import dev.dyna.nullblock.ui.game.BlockArt
 
 val LocalPalette = staticCompositionLocalOf { AppSettings().theme.palette }
-val LocalBlockStyle = staticCompositionLocalOf { BlockStyle.BEVEL_TACTILE }
+val LocalBlockStyle = staticCompositionLocalOf { AppSettings().blockStyle }
+val LocalCrystalStyle = staticCompositionLocalOf { AppSettings().crystalStyle }
+val LocalGemShapes = staticCompositionLocalOf { AppSettings().gemShapes }
+val LocalWordTiles = staticCompositionLocalOf { AppSettings().wordTiles }
+val LocalBoardSurface = staticCompositionLocalOf { AppSettings().boardSurface }
 internal val LocalGlyphArt = staticCompositionLocalOf<LruCache<Float, BlockArt>?> { null }
 internal val LocalCrystalGlyphs = staticCompositionLocalOf<LruCache<Float, CrystalArt>?> { null }
 
@@ -70,7 +73,7 @@ fun NullBlockTheme(settings: AppSettings, content: @Composable () -> Unit) {
             background = p.base, onBackground = p.text, surface = p.card, onSurface = p.text,
             primary = p.accent, onPrimary = p.ink, secondary = p.data, onSecondary = p.ink,
             error = p.danger, onError = p.ink, surfaceVariant = p.surface, onSurfaceVariant = p.subtext,
-            outline = p.hairline, inverseSurface = p.raised, inverseOnSurface = p.text,
+            outline = p.hairline, inverseSurface = p.notice, inverseOnSurface = p.onNotice,
             inversePrimary = p.accent
         )
     }
@@ -91,9 +94,11 @@ fun NullBlockTheme(settings: AppSettings, content: @Composable () -> Unit) {
             override fun create(key: Float) = BlockArt(p, style, key)
         }
     }
-    val gems = remember(p) {
+    val finish = settings.crystalStyle
+    val shapes = settings.gemShapes
+    val gems = remember(p, finish, shapes) {
         object : LruCache<Float, CrystalArt>(6) {
-            override fun create(key: Float) = CrystalArt(p, key)
+            override fun create(key: Float) = CrystalArt(p, key, finish, shapes)
         }
     }
     MaterialTheme(colorScheme = scheme) {
@@ -101,7 +106,11 @@ fun NullBlockTheme(settings: AppSettings, content: @Composable () -> Unit) {
             LocalPalette provides p,
             LocalBlockStyle provides style,
             LocalGlyphArt provides glyphs,
+            LocalCrystalStyle provides finish,
+            LocalGemShapes provides shapes,
             LocalCrystalGlyphs provides gems,
+            LocalWordTiles provides settings.wordTiles,
+            LocalBoardSurface provides settings.boardSurface,
             LocalTextStyle provides Type.body.copy(color = p.text),
             LocalTextSelectionColors provides TextSelectionColors(p.accent, p.accent.copy(alpha = .35f)),
             content = content

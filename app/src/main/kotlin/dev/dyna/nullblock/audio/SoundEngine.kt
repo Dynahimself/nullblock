@@ -7,15 +7,19 @@ import android.os.Build
 import android.util.Log
 import dev.dyna.nullblock.data.AppSettings
 import dev.dyna.nullblock.data.AudioVolume
+import dev.dyna.nullblock.data.SoundPack
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -29,8 +33,8 @@ val AudioVolume.gain: Float get() = when (this) {
 }
 
 /**
- * Clips are synthesized once per install into the cache and decoded by SoundPool, so
- * playing costs no DSP. Main-thread confined except for the synthesis and file writes.
+ * Clips are synthesized once per pack into the cache and decoded by SoundPool, so playing costs
+ * no DSP. Main-thread confined except for the synthesis and file writes.
  * Without an audio stack every call is a no-op.
  */
 class SoundEngine(
@@ -40,67 +44,101 @@ class SoundEngine(
     private val enabled: Boolean = !isRobolectric
 ) {
     private val cache = context.applicationContext.cacheDir
-    /** Renamed whenever a clip changes, so an upgrade never plays stale or missing sounds. */
-    private val folder = File(cache, "sfx_v3")
     private val clips = IntArray(Sfx.entries.size)
     private val ready = BooleanArray(Sfx.entries.size)
     private val streams = IntArray(STREAMS)
     private var next = 0
     private var pool: SoundPool? = null
     private var loading: Job? = null
+    /** The pack behind [pool], or behind [loading] until there is a pool. */
+    private var pack: SoundPack? = null
     private var audible = false
 
     private var observing: Job? = null
+    /** A settings sample that waits for its clip. It outlives a pack switch, but not silence. */
     private var preview: Sfx? = null
+    /** One writer at a time: a cancelled load may still be finishing its last clip. */
+    private val writing = Mutex()
 
     /** Observe changes only while started. An OFF launch never touches the audio stack. */
     fun start() {
         if (!enabled || observing?.isActive == true) return
         observing = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            settings.map { it.audio != AudioVolume.OFF }.distinctUntilChanged().collect { on ->
-                if (on) enable() else silence()
-            }
+            settings.map { (it.audio != AudioVolume.OFF) to it.soundPack }.distinctUntilChanged()
+                .collect { (on, chosen) ->
+                    if (!on) silence()
+                    if (pack != chosen) unload()
+                    if (on) enable(chosen)
+                }
         }
     }
 
-    private fun enable() {
+    private fun enable(chosen: SoundPack) {
         audible = true
+        pack = chosen
+        if (pool != null) playPreview()
         if (pool != null || loading?.isActive == true) return
         loading = scope.launch {
             try {
-                val files = withContext(Dispatchers.Default) {
-                    // A rapid OFF/ON may overlap the last atomic file rename.
-                    synchronized(folder) {
-                        for (old in listOf("sfx_v1", "sfx_v2")) File(cache, old).deleteRecursively()
-                        prepare(folder) { ensureActive() }
-                    }
-                }
-                if (!audible || settings.value.audio == AudioVolume.OFF) return@launch
-                val created = SoundPool.Builder().setMaxStreams(STREAMS).setAudioAttributes(
-                    AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()).build()
-                pool = created
-                created.setOnLoadCompleteListener { _, id, status ->
-                    val i = clips.indexOf(id)
-                    if (created === pool && status == 0 && i >= 0) {
-                        ready[i] = true
-                        preview?.takeIf { it.ordinal == i }?.let {
-                            preview = null
-                            play(it)
+                val files = writing.withLock {
+                    withContext(Dispatchers.Default) {
+                        for (old in LEGACY) File(cache, old).deleteRecursively()
+                        val folder = folder(cache, chosen)
+                        // The first launch of a pack is all synthesis, so a few cores share it. The scope
+                        // waits for every writer, even when cancelled, before the next load may start.
+                        coroutineScope {
+                            for (writer in 0 until WRITERS) launch {
+                                for (i in writer until Sfx.entries.size step WRITERS) {
+                                    ensureActive()
+                                    write(folder, chosen, Sfx.entries[i])
+                                }
+                            }
                         }
+                        prepare(folder, chosen) { ensureActive() }
                     }
                 }
-                files.forEachIndexed { i, file -> clips[i] = created.load(file.path, 1) }
+                load(files)
             } catch (ex: java.io.IOException) {
+                preview = null
                 Log.w("NullBlock", "Sound unavailable: cache is not writable", ex)
             }
         }
     }
 
-    /** Preserve the settings sample on first enable. Never queue stale gameplay sounds. */
+    private fun load(files: List<File>) {
+        val created = SoundPool.Builder().setMaxStreams(STREAMS).setAudioAttributes(
+            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()).build()
+        pool = created
+        created.setOnLoadCompleteListener { _, id, status ->
+            val i = clips.indexOf(id)
+            if (created === pool && status == 0 && i >= 0) {
+                ready[i] = true
+                playPreview()
+            }
+        }
+        // SoundPool decodes in order, so a waiting sample goes to the front of the line.
+        val first = preview?.ordinal ?: 0
+        clips[first] = created.load(files[first].path, 1)
+        for (i in files.indices) if (i != first) clips[i] = created.load(files[i].path, 1)
+    }
+
+    /**
+     * Plays a settings sample in the pack and at the volume just chosen, however long they take to load.
+     * The observer may not have seen the choice yet, so a clip of the previous pack never answers for it.
+     * Gameplay sounds are never queued.
+     */
     fun preview(sfx: Sfx) {
         if (observing == null || settings.value.audio == AudioVolume.OFF) return
-        if (ready[sfx.ordinal]) play(sfx) else preview = sfx
+        preview = sfx
+        playPreview()
+    }
+
+    private fun playPreview() {
+        val sfx = preview ?: return
+        if (!audible || !ready[sfx.ordinal] || pack != settings.value.soundPack) return
+        preview = null
+        play(sfx)
     }
 
     fun play(sfx: Sfx) {
@@ -125,41 +163,66 @@ class SoundEngine(
     private fun silence() {
         audible = false
         preview = null
-        loading?.cancel()
-        loading = null
+        stopLoading()
         val target = pool ?: return
         target.autoPause()
-        for (i in streams.indices) {
-            if (streams[i] != 0) target.stop(streams[i])
-            streams[i] = 0
-        }
+        stopStreams(target)
+    }
+
+    /** Lets go of the current pack. A waiting [preview] stays, since it was asked of the next one. */
+    private fun unload() {
+        stopLoading()
+        pack = null
+        val target = pool ?: return
+        pool = null
+        ready.fill(false)
+        clips.fill(0)
+        target.setOnLoadCompleteListener(null)
+        stopStreams(target)
+        target.release()
+    }
+
+    private fun stopLoading() {
+        loading?.cancel()
+        loading = null
+    }
+
+    private fun stopStreams(target: SoundPool) {
+        for (stream in streams) if (stream != 0) target.stop(stream)
+        streams.fill(0)
     }
 
     fun release() {
         pause()
-        pool?.release()
-        pool = null
-        ready.fill(false)
-        clips.fill(0)
-        streams.fill(0)
+        unload()
     }
 
     internal companion object {
         const val STREAMS = 6
+        private const val WRITERS = 3
+        /** Renamed whenever a clip changes, so an upgrade never plays stale or missing sounds. */
+        private const val ROOT = "sfx_v4"
+        private val LEGACY = listOf("sfx_v1", "sfx_v2", "sfx_v3")
+
+        fun folder(cache: File, pack: SoundPack) = File(cache, "$ROOT/${pack.name.lowercase()}")
 
         /** Writes missing clips through a rename, so a killed process never leaves half a file. */
-        fun prepare(folder: File, checkActive: () -> Unit = {}): List<File> {
+        fun prepare(folder: File, pack: SoundPack = SoundPack.STUDIO, checkActive: () -> Unit = {}): List<File> {
             checkActive()
-            folder.mkdirs()
             return Sfx.entries.map { sfx ->
                 checkActive()
-                File(folder, "${sfx.name.lowercase()}.wav").also { file ->
-                    if (file.length() > 44) return@also
-                    val partial = File(folder, "${file.name}.tmp")
-                    partial.writeBytes(Synth.wav(sfx))
-                    if (!partial.renameTo(file)) throw java.io.IOException("Cannot create $file")
-                }
+                write(folder, pack, sfx)
             }
+        }
+
+        private fun write(folder: File, pack: SoundPack, sfx: Sfx): File {
+            val file = File(folder, "${sfx.name.lowercase()}.wav")
+            if (file.length() > 44) return file
+            folder.mkdirs()
+            val partial = File(folder, "${file.name}.tmp")
+            partial.writeBytes(Synth.wav(sfx, pack))
+            if (!partial.renameTo(file)) throw java.io.IOException("Cannot create $file")
+            return file
         }
     }
 }

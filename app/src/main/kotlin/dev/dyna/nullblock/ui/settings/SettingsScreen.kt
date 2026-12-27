@@ -1,12 +1,7 @@
 package dev.dyna.nullblock.ui.settings
 
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -15,109 +10,51 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.dyna.nullblock.audio.GameFeedback
 import dev.dyna.nullblock.audio.Haptic
 import dev.dyna.nullblock.audio.Sfx
-import dev.dyna.nullblock.crystal.CrystalColor
 import dev.dyna.nullblock.crystal.CrystalMode
 import dev.dyna.nullblock.data.*
 import dev.dyna.nullblock.engine.GameMode
 import dev.dyna.nullblock.ui.ActiveGame
 import dev.dyna.nullblock.ui.GameSwitcher
 import dev.dyna.nullblock.ui.components.*
-import dev.dyna.nullblock.ui.crystal.CrystalArt
-import dev.dyna.nullblock.ui.game.BlockArt
 import dev.dyna.nullblock.ui.stats.ExportFormat
 import dev.dyna.nullblock.ui.theme.LocalPalette
-import dev.dyna.nullblock.ui.theme.Palette
 import dev.dyna.nullblock.ui.theme.Type
 import dev.dyna.nullblock.ui.theme.palette
-import dev.dyna.nullblock.ui.words.WordArt
-import dev.dyna.nullblock.words.WordDirection
 import dev.dyna.nullblock.words.WordMode
 
-/** Every setting is a visible set of choices that applies, and where possible demonstrates itself, on tap. */
+enum class SettingsTab(internal val framed: Boolean) { THEME(false), PIECES(false), FEEL(true), DATA(true) }
+
+/**
+ * The look on show stays at the top while every choice below applies, and where possible
+ * demonstrates itself, on tap.
+ */
 @Composable
 fun SettingsScreen(repository: SettingsRepository, feedback: GameFeedback, game: ActiveGame,
     onExport: (ActiveGame, ExportFormat) -> Unit, onFairness: () -> Unit, onReset: () -> Unit, modifier: Modifier = Modifier) {
     val s by repository.settings.collectAsState()
-    val p = LocalPalette.current
+    var tab by rememberSaveable { mutableStateOf(SettingsTab.THEME) }
     var confirming by remember { mutableStateOf(false) }
     var exported by rememberSaveable(game) { mutableStateOf(game) }
+    // Each tab keeps its own place.
+    val scrolls = SettingsTab.entries.map { rememberScrollState() }
     Box(modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp).padding(top = 14.dp, bottom = 16.dp),
-            Arrangement.spacedBy(10.dp)) {
-            Text("Settings", style = Type.title, color = p.text, modifier = Modifier.padding(bottom = 2.dp).semantics { heading() })
-            Group("Appearance") {
-                PreviewPicker("Theme", AppTheme.entries, s.theme, { next -> repository.update { it.copy(theme = next) } }, { it.palette },
-                    { s.blockStyle }, sampler = true) {
-                    when (it) {
-                        AppTheme.CATPPUCCIN_MOCHA -> "Mocha"
-                        AppTheme.AMOLED_BLACK -> "AMOLED"
-                        AppTheme.NORD_SLATE -> "Nord"
-                        AppTheme.HIGH_CONTRAST -> "Contrast"
-                    }
+        Column(Modifier.fillMaxSize().padding(horizontal = 14.dp).padding(top = 10.dp), Arrangement.spacedBy(8.dp)) {
+            Showcase(s)
+            Segmented(SettingsTab.entries, tab, { tab = it }, Modifier.fillMaxWidth(), strong = true) { it.name }
+            Column(Modifier.weight(1f).clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)).verticalScroll(scrolls[tab.ordinal])
+                .padding(top = 4.dp, bottom = 18.dp), Arrangement.spacedBy(if (tab.framed) 10.dp else 18.dp)) {
+                when (tab) {
+                    SettingsTab.THEME -> ThemeTab(s, repository)
+                    SettingsTab.PIECES -> PiecesTab(s, repository)
+                    SettingsTab.FEEL -> FeelTab(s, repository, feedback)
+                    SettingsTab.DATA -> DataTab(exported, { exported = it }, onExport, onFairness) { confirming = true }
                 }
-                PreviewPicker("Block style", BlockStyle.entries, s.blockStyle, { next -> repository.update { it.copy(blockStyle = next) } },
-                    { p }, { it }, sampler = false) {
-                    when (it) {
-                        BlockStyle.BEVEL_TACTILE -> "Bevel"
-                        BlockStyle.MINIMAL_FLAT -> "Flat"
-                        BlockStyle.NEON_WIRE -> "Wire"
-                    }
-                }
-                Choice("Tray", TrayLayout.entries, s.trayLayout, { next -> repository.update { it.copy(trayLayout = next) } }) { it.title }
-            }
-            Group("Feel and feedback") {
-                Choice("Block FX", FxIntensity.entries, s.fxIntensity, { next -> repository.update { it.copy(fxIntensity = next) } }) { it.title }
-                Choice("Crystal FX", CrystalFxDensity.entries, s.crystalFx, { next ->
-                    repository.update { it.copy(crystalFx = next) }
-                    // A denser setting answers with a deeper chain.
-                    if (next != CrystalFxDensity.OFF) {
-                        feedback.play(Sfx.cascade(next.ordinal * 2))
-                        feedback.play(Haptic.CLEAR)
-                    }
-                }) { it.title }
-                Choice("Word FX", WordFxDensity.entries, s.wordFx, { next ->
-                    repository.update { it.copy(wordFx = next) }
-                    // And a denser one here with a higher string.
-                    if (next != WordFxDensity.OFF) {
-                        feedback.play(Sfx.wordFind(next.ordinal * 2))
-                        feedback.play(Haptic.CLEAR)
-                    }
-                }) { it.title }
-                Choice("Haptics", HapticLevel.entries, s.haptics, { next ->
-                    repository.update { it.copy(haptics = next) }
-                    feedback.play(Haptic.CLEAR)
-                }) { it.title }
-                Choice("Sound", AudioVolume.entries, s.audio, { next ->
-                    repository.update { it.copy(audio = next) }
-                    feedback.preview(Sfx.CLEAR_3)
-                }) { if (it == AudioVolume.MEDIUM) "Med" else it.title }
-                Choice("Thumb lift", ThumbLift.entries, s.thumbLift, { next -> repository.update { it.copy(thumbLift = next) } }) {
-                    if (it == ThumbLift.MEDIUM) "Med" else it.title
-                }
-            }
-            Group("Gameplay and HUD") {
-                Choice("Drop preview", GhostPreview.entries, s.ghostPreview, { next -> repository.update { it.copy(ghostPreview = next) } }) { it.title }
-                Choice("Live stats", LiveHudMode.entries, s.liveHud, { next -> repository.update { it.copy(liveHud = next) } }) { it.title }
-            }
-            Group("Data and transparency") {
-                Text("Export runs", style = Type.body, color = p.subtext)
-                GameSwitcher(exported, { exported = it }, Modifier.fillMaxWidth(), 40.dp)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    KeyButton("EXPORT JSON", { onExport(exported, ExportFormat.JSON) }, Modifier.weight(1f), icon = Glyph.EXPORT)
-                    KeyButton("EXPORT CSV", { onExport(exported, ExportFormat.CSV) }, Modifier.weight(1f), icon = Glyph.EXPORT)
-                }
-                KeyButton("FAIRNESS AND SCORING", onFairness, Modifier.fillMaxWidth(), icon = Glyph.SEED)
-                KeyButton("RESET ALL STATS", { confirming = true }, Modifier.fillMaxWidth(), KeyTone.DANGER)
-                Text("NullBlock works offline. Your runs stay on this phone unless you export them.", style = Type.label, color = p.subtext)
             }
         }
         if (confirming) ResetFlow({ confirming = false }) {
@@ -127,7 +64,115 @@ fun SettingsScreen(repository: SettingsRepository, feedback: GameFeedback, game:
     }
 }
 
-private val Enum<*>.title get() = name.lowercase().replaceFirstChar { it.uppercase() }
+@Composable
+private fun ThemeTab(s: AppSettings, repository: SettingsRepository) {
+    val (bright, dark) = remember { AppTheme.entries.partition { it.palette.isLight } }
+    val card: @Composable (AppTheme, Modifier) -> Unit = { theme, shape ->
+        ThemeCard(theme, theme.palette, s, theme == s.theme, { repository.update { it.copy(theme = theme) } }, shape)
+    }
+    Section("Cozy & Bright") { PickGrid(bright, 2, card = card) }
+    Section("Dark & Arcade") { PickGrid(dark, 2, card = card) }
+    Section("Board surface", "In all three games") {
+        PickGrid(BoardSurface.entries, 3) { surface, shape ->
+            SurfaceCard(surface, s, surface == s.boardSurface, { repository.update { it.copy(boardSurface = surface) } }, shape)
+        }
+    }
+}
+
+@Composable
+private fun PiecesTab(s: AppSettings, repository: SettingsRepository) {
+    Section("Block texture") {
+        PickGrid(BlockStyle.entries, 4) { style, shape ->
+            BlockCard(style, style == s.blockStyle, { repository.update { it.copy(blockStyle = style) } }, shape)
+        }
+    }
+    Section("Gem finish") {
+        PickGrid(CrystalStyle.entries, 3) { style, shape ->
+            FinishCard(style, s.gemShapes, style == s.crystalStyle, { repository.update { it.copy(crystalStyle = style) } }, shape)
+        }
+    }
+    Section("Your six gems") {
+        GemCustomizer(s.gemShapes, s.crystalStyle, { set -> repository.update { it.copy(gemShapes = set.shapes) } }) { slot, shape ->
+            repository.update { it.withGemShape(slot, shape) }
+        }
+    }
+    Section("Letter tiles") {
+        PickGrid(WordTileStyle.entries, 2) { style, shape ->
+            LetterCard(style, s, style == s.wordTiles, { repository.update { it.copy(wordTiles = style) } }, shape)
+        }
+    }
+}
+
+@Composable
+private fun FeelTab(s: AppSettings, repository: SettingsRepository, feedback: GameFeedback) {
+    Group("Sound and touch") {
+        Choice("Sound pack", SoundPack.entries, s.soundPack, { next ->
+            repository.update { it.copy(soundPack = next) }
+            feedback.preview(Sfx.CLEAR_3)
+        }) { it.title }
+        Choice("Sound", AudioVolume.entries, s.audio, { next ->
+            repository.update { it.copy(audio = next) }
+            feedback.preview(Sfx.CLEAR_3)
+        }) { if (it == AudioVolume.MEDIUM) "Med" else it.title }
+        Choice("Haptics", HapticLevel.entries, s.haptics, { next ->
+            repository.update { it.copy(haptics = next) }
+            feedback.play(Haptic.CLEAR)
+        }) { it.title }
+    }
+    Group("Effects") {
+        Choice("Block FX", FxIntensity.entries, s.fxIntensity, { next -> repository.update { it.copy(fxIntensity = next) } }) { it.title }
+        Choice("Crystal FX", CrystalFxDensity.entries, s.crystalFx, { next ->
+            repository.update { it.copy(crystalFx = next) }
+            // A denser setting answers with a deeper chain.
+            if (next != CrystalFxDensity.OFF) {
+                feedback.play(Sfx.cascade(next.ordinal * 2))
+                feedback.play(Haptic.CLEAR)
+            }
+        }) { it.title }
+        Choice("Word FX", WordFxDensity.entries, s.wordFx, { next ->
+            repository.update { it.copy(wordFx = next) }
+            // And a denser one here with a higher string.
+            if (next != WordFxDensity.OFF) {
+                feedback.play(Sfx.wordFind(next.ordinal * 2))
+                feedback.play(Haptic.CLEAR)
+            }
+        }) { it.title }
+    }
+    Group("Little moments") {
+        Choice("Juice", JuiceLevel.entries, s.juice, { next -> repository.update { it.copy(juice = next) } }) { it.title }
+        Choice("Swap hint", SwapHint.entries, s.swapHint, { next -> repository.update { it.copy(swapHint = next) } }) { it.label }
+    }
+    Group("Hands and HUD") {
+        Choice("Thumb lift", ThumbLift.entries, s.thumbLift, { next -> repository.update { it.copy(thumbLift = next) } }) {
+            if (it == ThumbLift.MEDIUM) "Med" else it.title
+        }
+        Choice("Drop preview", GhostPreview.entries, s.ghostPreview, { next -> repository.update { it.copy(ghostPreview = next) } }) { it.title }
+        Choice("Tray", TrayLayout.entries, s.trayLayout, { next -> repository.update { it.copy(trayLayout = next) } }) { it.title }
+        Choice("Live stats", LiveHudMode.entries, s.liveHud, { next -> repository.update { it.copy(liveHud = next) } }) { it.title }
+    }
+}
+
+@Composable
+private fun DataTab(exported: ActiveGame, onGame: (ActiveGame) -> Unit, onExport: (ActiveGame, ExportFormat) -> Unit,
+    onFairness: () -> Unit, onReset: () -> Unit) {
+    val p = LocalPalette.current
+    Group("Export runs") {
+        GameSwitcher(exported, onGame, Modifier.fillMaxWidth(), 40.dp)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            KeyButton("EXPORT JSON", { onExport(exported, ExportFormat.JSON) }, Modifier.weight(1f), icon = Glyph.EXPORT)
+            KeyButton("EXPORT CSV", { onExport(exported, ExportFormat.CSV) }, Modifier.weight(1f), icon = Glyph.EXPORT)
+        }
+        Text("NullBlock works offline. Your runs stay on this phone unless you export them.", style = Type.label, color = p.subtext)
+    }
+    Group("How the games work") {
+        Text("Where pieces, gems and words come from, and what every move is worth.", style = Type.body, color = p.subtext)
+        KeyButton("FAIRNESS AND SCORING", onFairness, Modifier.fillMaxWidth(), icon = Glyph.SEED)
+    }
+    Group("Start over") {
+        Text("Deletes every run and saved board in all three games. It asks twice, and settings stay.", style = Type.body, color = p.subtext)
+        KeyButton("RESET ALL STATS", onReset, Modifier.fillMaxWidth(), KeyTone.DANGER)
+    }
+}
 
 /** Two separate questions. The second button is only reachable after reading the first. */
 @Composable
@@ -140,6 +185,15 @@ internal fun ResetFlow(onDismiss: () -> Unit, onConfirm: () -> Unit) {
             "CONTINUE", { sure = true }, onDismiss, KeyTone.PRIMARY)
     } else {
         DecisionDialog("Delete everything now?", "There is no undo.", "DELETE ALL", onConfirm, onDismiss)
+    }
+}
+
+/** A heading over a grid of pictures. The cards are frame enough. */
+@Composable
+private fun Section(title: String, note: String? = null, content: @Composable () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Heading(title, Modifier.padding(horizontal = 2.dp), note)
+        content()
     }
 }
 
@@ -158,65 +212,5 @@ private fun <T> Choice(name: String, options: List<T>, selected: T, onSelect: (T
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(name, style = Type.body, color = p.subtext, modifier = Modifier.width(92.dp))
         Segmented(options, selected, onSelect, Modifier.weight(1f), style = Type.strong, label = label)
-    }
-}
-
-/** Options drawn with the real art: a palette is easier to see than to name. A [sampler] shows one piece of every game. */
-@Composable
-private fun <T> PreviewPicker(name: String, options: List<T>, selected: T, onSelect: (T) -> Unit, palette: (T) -> Palette,
-    style: (T) -> BlockStyle, sampler: Boolean, label: (T) -> String) {
-    val p = LocalPalette.current
-    Column {
-        Text(name, style = Type.body, color = p.subtext, modifier = Modifier.padding(bottom = 6.dp))
-        Row(Modifier.selectableGroup(), Arrangement.spacedBy(8.dp)) {
-            for (option in options) {
-                val on = option == selected
-                val skin = palette(option)
-                Column(
-                    Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(skin.well)
-                        .border(if (on) 2.dp else 1.dp, if (on) p.accent else p.hairline, RoundedCornerShape(12.dp))
-                        .selectable(on, role = Role.RadioButton) { onSelect(option) }.padding(top = 9.dp, bottom = 7.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    if (sampler) Sampler(skin, style(option)) else TileStrip(skin, style(option))
-                    Text(label(option), style = Type.strong, color = if (on) skin.text else skin.subtext, maxLines = 1)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TileStrip(palette: Palette, style: BlockStyle, side: Dp = 20.dp) {
-    val px = with(LocalDensity.current) { side.toPx() }
-    val art = remember(palette, style, px) { BlockArt(palette, style, px) }
-    Canvas(Modifier.size(side * 3, side)) {
-        with(art) {
-            drawTile(0f, 0f, 7)
-            drawTile(px, 0f, 0)
-            drawTile(2 * px, 0f, 2)
-        }
-    }
-}
-
-/** A tile, a gem and a found letter, with room between them. */
-@Composable
-private fun Sampler(palette: Palette, style: BlockStyle, side: Dp = 14.dp) {
-    val density = LocalDensity.current
-    val px = with(density) { side.toPx() }
-    val tile = remember(palette, style, px) { BlockArt(palette, style, px) }
-    // Gems leave air around them that tiles do not, so theirs is drawn a little larger.
-    val gem = remember(palette, px) { CrystalArt(palette, px * 1.3f) }
-    val letter = remember(palette, px, density) { WordArt(palette, px * 1.2f, density.density) }
-    Canvas(Modifier.size(side * 4.1f, side * 1.1f)) {
-        val top = (size.height - px) / 2
-        with(tile) { drawTile(0f, top, 7) }
-        with(gem) { drawGem(size.width / 2 - px * .65f, size.height / 2 - px * .65f, CrystalColor.RUBY.ordinal) }
-        val x = size.width - px * .55f
-        with(letter) {
-            pill(x, size.height / 2, WordDirection.E, 0f, px * .55f, palette.blocks[4], .28f)
-            pill(x, size.height / 2, WordDirection.E, 0f, px * .55f, palette.blocks[4], .9f, edge)
-        }
-        with(letter.letters) { letter('W', x, size.height / 2, palette.text) }
     }
 }

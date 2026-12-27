@@ -87,7 +87,7 @@ internal fun BestLine(best: Long, beating: Boolean, strip: @Composable () -> Uni
     val p = LocalPalette.current
     Row(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp).height(24.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(if (beating) "New best" else if (best > 0) "Best ${grouped(best)}" else "First run", style = Type.strong,
-            color = if (beating) p.warning else p.subtext, modifier = Modifier.weight(1f), maxLines = 1)
+            color = if (beating) p.legible(p.warning, p.base) else p.subtext, modifier = Modifier.weight(1f), maxLines = 1)
         strip()
     }
 }
@@ -112,8 +112,9 @@ internal fun RollingScore(score: Long, runId: String?) {
 private fun StreakBadge(streak: Int, window: Int) {
     val p = LocalPalette.current
     val live = streak > 0
+    val ground = if (live) p.wash(p.accent, .2f) else p.card
     Row(
-        Modifier.height(44.dp).background(if (live) p.wash(p.accent, .2f) else p.card, RoundedCornerShape(13.dp))
+        Modifier.height(44.dp).background(ground, RoundedCornerShape(13.dp))
             .border(1.dp, if (live) p.accent.copy(alpha = .65f) else p.hairline, RoundedCornerShape(13.dp))
             .padding(horizontal = 12.dp)
             .clearAndSetSemantics { contentDescription = "Streak $streak, $window moves left to extend it" },
@@ -133,7 +134,7 @@ private fun StreakBadge(streak: Int, window: Int) {
                 }
             }
         }
-        Text(if (live) "×$streak" else "–", style = Type.hero, color = if (live) p.accent else p.faint)
+        Text(if (live) "×$streak" else "–", style = Type.hero, color = if (live) p.legible(p.accent, ground) else p.faint)
     }
 }
 
@@ -185,7 +186,7 @@ internal fun TelemetryStrip(seed: String, onSeed: () -> Unit, cells: @Composable
         Column(Modifier.fillMaxHeight().background(p.surface).clickable(role = Role.Button, onClickLabel = "Inspect seed",
             onClick = onSeed).padding(horizontal = 10.dp), verticalArrangement = Arrangement.Center) {
             Text("SEED", style = Type.monoTiny, color = p.subtext)
-            Text(seed.take(7) + "…", style = Type.mono, color = p.accent, maxLines = 1)
+            Text(seed.take(7) + "…", style = Type.mono, color = p.legible(p.accent, p.surface), maxLines = 1)
         }
     }
 }

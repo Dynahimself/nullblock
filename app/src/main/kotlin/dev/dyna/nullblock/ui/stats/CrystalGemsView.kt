@@ -93,10 +93,10 @@ private fun ComboCard(combo: MegaComboStat, modifier: Modifier) {
         .padding(horizontal = 4.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
             ComboGlyph(combo.kind, 26.dp)
-            Text("×${combo.count}", style = Type.stat, color = if (seen) p.text else p.faint, maxLines = 1)
+            Text("×${combo.count}", style = Type.stat, color = if (seen) p.text else p.legible(p.faint, p.well), maxLines = 1)
         }
         Text(combo.kind.label, style = Type.tiny, color = p.text, maxLines = 1, softWrap = false, modifier = Modifier.padding(top = 5.dp))
         Text(if (seen) "${grouped(combo.avgPoints)} pts · ${decimal(combo.avgCleared, 0)}" else "Not yet", style = Type.tiny,
-            color = p.subtext, maxLines = 1, softWrap = false)
+            color = p.legible(p.subtext, p.well), maxLines = 1, softWrap = false)
     }
 }

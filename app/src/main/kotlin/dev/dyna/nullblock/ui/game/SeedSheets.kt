@@ -104,20 +104,20 @@ internal fun NewRunForm(about: String, daily: String?, today: LocalDate, endsAt:
             keyboardActions = KeyboardActions { seed?.let(onStart) },
             decorationBox = { inner ->
                 Box(contentAlignment = Alignment.CenterStart) {
-                    if (field.text.isEmpty()) Text("NB-XXXX-XXXX-XXXX-XXXX", style = Type.mono, color = p.faint)
+                    if (field.text.isEmpty()) Text("NB-XXXX-XXXX-XXXX-XXXX", style = Type.mono, color = p.legible(p.faint, p.crust))
                     inner()
                 }
             }
         )
         val digits = field.text.count { it.isLetterOrDigit() } - if (field.text.isEmpty()) 0 else 2
         Text(if (seed != null) "Ready to play." else if (digits <= 0) "Paste a code or type its 16 characters (0–9, A–F)."
-            else "${16 - digits} more to go.", style = Type.label, color = if (seed != null) p.success else p.subtext,
+            else "${16 - digits} more to go.", style = Type.label, color = if (seed != null) p.legible(p.success, p.base) else p.subtext,
             modifier = Modifier.padding(top = 6.dp))
         KeyButton("START THIS SEED", { seed?.let(onStart) }, Modifier.fillMaxWidth().padding(top = 10.dp), enabled = seed != null)
     }
     if (endsAt != null) {
         Text("Your current run ends at ${grouped(endsAt)} points and is saved to Telemetry.",
-            style = Type.body, color = p.warning, modifier = Modifier.padding(top = 14.dp))
+            style = Type.body, color = p.legible(p.warning, p.base), modifier = Modifier.padding(top = 14.dp))
     }
 }
 

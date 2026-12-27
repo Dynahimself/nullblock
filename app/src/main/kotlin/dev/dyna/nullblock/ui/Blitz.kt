@@ -78,8 +78,11 @@ internal fun BlitzBar(session: LiveSession, bankMs: Long, bonusMs: Long, moves: 
                     scaleY = s
                 }.background(p.success, RoundedCornerShape(7.dp)).padding(horizontal = 8.dp, vertical = 4.dp))
         }
-        if (badge != null) Text(badge, style = Type.key, color = p.accent, modifier = Modifier
-            .background(p.wash(p.accent, .18f), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 4.dp))
+        if (badge != null) {
+            val ground = p.wash(p.accent, .18f)
+            Text(badge, style = Type.key, color = p.legible(p.accent, ground), modifier = Modifier
+                .background(ground, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 4.dp))
+        }
         ClockFace(session)
     }
 }
@@ -90,6 +93,6 @@ private val WARNINGS = floatArrayOf(10_000f, 20_000f)
 private fun ClockFace(session: LiveSession) {
     val p = LocalPalette.current
     val left = session.timeLeftMs
-    Text(countdown(left), style = Type.clock, color = if (left >= 21_000) p.text else blitzTint(p, left),
+    Text(countdown(left), style = Type.clock, color = if (left >= 21_000) p.text else p.legible(blitzTint(p, left), p.base),
         textAlign = TextAlign.End, maxLines = 1, softWrap = false, modifier = Modifier.width(80.dp))
 }

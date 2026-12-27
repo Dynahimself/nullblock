@@ -21,10 +21,10 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -276,7 +276,7 @@ internal fun ScoreHistogram(buckets: List<HistogramBucket>, width: Int, median: 
     }
 }
 
-/** One hue from empty cell to full strength. Labels switch ink by the fill's luminance. */
+/** One hue from empty cell to full strength. Labels take whichever ink reads better on their fill. */
 @Composable
 internal fun Heatmap(cells: IntArray, selected: Int, onSelect: (Int) -> Unit, side: Dp, description: String,
     modifier: Modifier = Modifier) {
@@ -295,9 +295,7 @@ internal fun Heatmap(cells: IntArray, selected: Int, onSelect: (Int) -> Unit, si
         val cell = size.width / 8
         val gap = 1.dp.toPx()
         val fills = Array(64) { heat(p, cells[it], low, high) }
-        val dark = Type.tiny.copy(color = p.ink)
-        val light = Type.tiny.copy(color = p.text)
-        val labels = Array(64) { ink.text(compactCount(cells[it]), if (fills[it].luminance() > .15f) dark else light) }
+        val labels = Array(64) { ink.text(compactCount(cells[it]), Type.tiny.copy(color = p.on(fills[it]))) }
         val outline = Stroke(2.dp.toPx())
         onDrawBehind {
             for (i in 0..63) {
@@ -578,6 +576,10 @@ internal fun CompassRose(stats: List<WordDirectionStat>, fastest: Int, slowest: 
         val scale = Array(rings) { ink.text(decimal(step * (it + 1), if (step * 10 % 10 == 0.0) 0 else 1)) }
         val hair = Stroke(1.dp.toPx())
         val edge = Stroke(1.5.dp.toPx(), join = StrokeJoin.Round)
+        // The best and the worst name, on the card and under the marker of the picked one.
+        val marker = p.accent.copy(alpha = .22f)
+        val best = p.legible(p.success, marker.compositeOver(p.card))
+        val worst = p.legible(p.danger, marker.compositeOver(p.card))
         onDrawBehind {
             for (i in 1..rings) drawCircle(p.hairline, reach(step * i), center, style = hair)
             for (i in 0..7) {
@@ -608,10 +610,10 @@ internal fun CompassRose(stats: List<WordDirectionStat>, fastest: Int, slowest: 
                 val out = rim + 16.dp.toPx()
                 val x = center.x + sin(a) * (out + 14.dp.toPx())
                 val y = center.y - cos(a) * out
-                if (i == selected) drawRoundRect(p.accent, Offset(x - 21.dp.toPx(), y - 14.dp.toPx()), Size(42.dp.toPx(), 28.dp.toPx()),
-                    CornerRadius(7.dp.toPx()), alpha = .22f)
+                if (i == selected) drawRoundRect(marker, Offset(x - 21.dp.toPx(), y - 14.dp.toPx()), Size(42.dp.toPx(), 28.dp.toPx()),
+                    CornerRadius(7.dp.toPx()))
                 drawText(names[i], topLeft = Offset(x - names[i].size.width / 2f, y - names[i].size.height + 1.dp.toPx()),
-                    color = if (i == fastest) p.success else if (i == slowest) p.danger else p.text)
+                    color = if (i == fastest) best else if (i == slowest) worst else p.text)
                 drawText(times[i], topLeft = Offset(x - times[i].size.width / 2f, y))
             }
         }

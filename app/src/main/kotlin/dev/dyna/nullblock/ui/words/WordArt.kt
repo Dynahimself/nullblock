@@ -18,9 +18,15 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import dev.dyna.nullblock.data.BoardSurface
+import dev.dyna.nullblock.data.WordTileStyle
+import dev.dyna.nullblock.ui.components.BoardFloor
+import dev.dyna.nullblock.ui.theme.LocalBoardSurface
 import dev.dyna.nullblock.ui.theme.LocalPalette
+import dev.dyna.nullblock.ui.theme.LocalWordTiles
 import dev.dyna.nullblock.ui.theme.Palette
 import dev.dyna.nullblock.words.WordDirection
 
@@ -72,9 +78,23 @@ internal class LetterFace(private val sizePx: Float, bold: Boolean = true, face:
 
 /** Letters, strokes and shapes of one board size and theme. Nothing here is made while drawing. */
 @Stable
-internal class WordArt(val palette: Palette, val cell: Float, density: Float) {
+internal class WordArt(val palette: Palette, val cell: Float, density: Float, style: WordTileStyle = WordTileStyle.CLEAN_INK,
+    surface: BoardSurface = BoardSurface.RECESSED) {
+    val floor = BoardFloor(palette, surface, density)
+    val tiles = LetterTiles(palette, style, cell, surface == BoardSurface.CHECKER)
+    /** The bare page. Deep ink wants the brighter ground, bright ink the darker one. */
+    val page = if (palette.isLight) palette.cell else palette.well
     val letters = LetterFace(cell * .6f)
     private val mark = LetterFace(cell * .245f)
+    /** A rune's light, deep enough to be read on the hardest tile or board tone it can sit on. */
+    val runeInk = run {
+        val grounds = if (style != WordTileStyle.CLEAN_INK) tiles.tones else when (surface) {
+            BoardSurface.RECESSED -> listOf(page)
+            BoardSurface.CHECKER -> listOf(floor.light, floor.dark)
+            BoardSurface.SOFT_GLOW -> listOf(floor.glow, palette.cell, floor.dusk)
+        }
+        palette.legible(palette.nova, if (palette.isLight) grounds.minBy { it.luminance() } else grounds.maxBy { it.luminance() })
+    }
     val edge = Stroke(maxOf(1.5f * density, cell * .045f))
     val hair = Stroke(maxOf(1f * density, cell * .03f))
     val glow = Stroke(cell * .16f)
@@ -137,7 +157,7 @@ internal class WordArt(val palette: Palette, val cell: Float, density: Float) {
             drawPath(diamond, palette.nova, .16f * alpha, glow)
             drawPath(diamond, palette.nova, .85f * alpha, hair)
         }
-        if (tag) with(mark) { text(twice, 0, 2, x + cell * .335f, y - cell * .355f, palette.nova, alpha) }
+        if (tag) with(mark) { text(twice, 0, 2, x + cell * .335f, y - cell * .355f, runeInk, alpha) }
     }
 
     fun DrawScope.beacon(x: Float, y: Float, color: Color, alpha: Float = 1f, scale: Float = 1f) =
@@ -151,6 +171,9 @@ internal class WordArt(val palette: Palette, val cell: Float, density: Float) {
         /** Half widths in cells. Neighbouring parallel words keep a gap between their pills. */
         const val FOUND = .4f
         const val LIVE = .43f
+        /** How strongly a found pill and a live swipe tint the letters under them. */
+        const val PILL = .24f
+        const val SWIPE = .34f
     }
 }
 
@@ -172,5 +195,7 @@ internal fun WordDirection.stride(cell: Float) = if (isDiagonal) cell * 1.414213
 @Composable
 internal fun rememberWordArt(cell: Float, density: Float): WordArt {
     val palette = LocalPalette.current
-    return remember(palette, cell, density) { WordArt(palette, cell, density) }
+    val tiles = LocalWordTiles.current
+    val surface = LocalBoardSurface.current
+    return remember(palette, tiles, surface, cell, density) { WordArt(palette, cell, density, tiles, surface) }
 }

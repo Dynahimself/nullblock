@@ -160,11 +160,11 @@ private fun DrawScope.ripple(fx: CrystalFxController, now: Float, p: Palette, in
     val center = Offset((i % 8 + .5f) * cell, (i / 8 + .5f) * cell)
     val hue = fx.goneHue[i].toInt()
     if (fx.density == CrystalFxDensity.SUBTLE) {
-        drawCircle(p.crystalHighlights[hue], cell * (.26f + .26f * easeOut(t)), center, .55f * (1 - t), ink.hair)
+        drawCircle(p.crystalGlows[hue], cell * (.26f + .26f * easeOut(t)), center, .55f * (1 - t), ink.hair)
         return
     }
-    if (t < .4f) drawCircle(p.specular, cell * .4f * (1 - t / .4f), center, .8f)
-    drawCircle(p.crystalHighlights[hue], cell * (.24f + .4f * easeOut(t)), center, .8f * (1 - t), ink.thin)
+    if (t < .4f) drawCircle(p.core(p.crystalFacets[hue]), cell * .4f * (1 - t / .4f), center, .8f)
+    drawCircle(p.crystalGlows[hue], cell * (.24f + .4f * easeOut(t)), center, .8f * (1 - t), ink.thin)
 }
 
 /** A front that leaves the stone both ways at once, a hot core in a coloured sheath. */
@@ -190,7 +190,7 @@ private fun DrawScope.laser(across: Boolean, x: Float, y: Float, age: Float, t: 
         val tint = when (layer) {
             0 -> p.crystals[hue]
             1 -> p.prism
-            2 -> p.crystalHighlights[hue]
+            2 -> p.crystalGlows[hue]
             else -> p.specular
         }
         bar(across, from, to, middle, width, tint, fade * when (layer) {
@@ -206,8 +206,8 @@ private fun DrawScope.laser(across: Boolean, x: Float, y: Float, age: Float, t: 
     if (density != CrystalFxDensity.HYPER) return
     // Two thin rails split off and spread, which gives the beam an edge to read against bright gems.
     val spread = cell * (.2f + .34f * easeOut(t)) * girth
-    bar(across, from, to, middle - spread, cell * .045f, p.crystalHighlights[hue], .9f * fade)
-    bar(across, from, to, middle + spread, cell * .045f, p.crystalHighlights[hue], .9f * fade)
+    bar(across, from, to, middle - spread, cell * .045f, p.crystalGlows[hue], .9f * fade)
+    bar(across, from, to, middle + spread, cell * .045f, p.crystalGlows[hue], .9f * fade)
 }
 
 /** The leading edge of a beam: a hot point with a short flare across it. */
@@ -216,8 +216,8 @@ private fun DrawScope.glint(across: Boolean, along: Float, middle: Float, girth:
     val reach = cell * .52f * girth
     val dx = if (across) 0f else reach
     val dy = if (across) reach else 0f
-    drawCircle(p.crystalHighlights[hue], cell * .26f * girth, at, .45f * fade)
-    drawLine(p.specular, Offset(at.x - dx, at.y - dy), Offset(at.x + dx, at.y + dy), cell * .05f, StrokeCap.Round, alpha = fade)
+    drawCircle(p.crystalGlows[hue], cell * .26f * girth, at, .45f * fade)
+    drawLine(p.core(p.crystals[hue]), Offset(at.x - dx, at.y - dy), Offset(at.x + dx, at.y + dy), cell * .05f, StrokeCap.Round, alpha = fade)
     drawCircle(p.specular, cell * .12f * girth, at, fade)
 }
 
@@ -243,7 +243,7 @@ private fun DrawScope.shockwave(x: Float, y: Float, t: Float, radius: Float, p: 
     }
     val bright = min(1f, 2.6f * fade)
     drawCircle(p.nova, cell * (.2f + radius * reach), center, bright, ink.wave(t))
-    drawCircle(p.specular, cell * (.15f + radius * .84f * reach), center, .8f * bright * fade, ink.wave(t, 5))
+    drawCircle(p.core(p.ember), cell * (.15f + radius * .84f * reach), center, .8f * bright * fade, ink.wave(t, 5))
     if (density != CrystalFxDensity.HYPER) return
     // The second ring chases the first out.
     val chase = unit(t, .16f, .84f)
@@ -256,7 +256,7 @@ private fun DrawScope.shockwave(x: Float, y: Float, t: Float, radius: Float, p: 
         val a = i * PI.toFloat() / 8 + .2f
         val far = outer * if (i % 2 == 0) 1f else .82f
         val near = far - cell * radius * .3f * (1 - spark)
-        drawLine(if (i % 2 == 0) p.specular else p.nova, Offset(x + cos(a) * near, y + sin(a) * near),
+        drawLine(if (i % 2 == 0) p.core(p.ember) else p.nova, Offset(x + cos(a) * near, y + sin(a) * near),
             Offset(x + cos(a) * far, y + sin(a) * far), cell * .05f, StrokeCap.Round, alpha = 1 - spark * spark)
     }
 }
@@ -282,16 +282,16 @@ private fun DrawScope.arcs(targets: ULong, x: Float, y: Float, age: Float, t: Fl
         val tx = x + ((i % 8 + .5f) * cell - x) * leap
         val ty = y + ((i / 8 + .5f) * cell - y) * leap
         if (subtle) {
-            drawLine(p.crystalHighlights[hue], Offset(x, y), Offset(tx, ty), cell * .04f, StrokeCap.Round, alpha = .6f * fade)
+            drawLine(p.crystalGlows[hue], Offset(x, y), Offset(tx, ty), cell * .04f, StrokeCap.Round, alpha = .6f * fade)
             continue
         }
         // Neighbouring bolts take neighbouring hues, so a storm reads as split light.
         bolt(x, y, tx, ty, i, beat, p.crystals[(hue + i) % p.crystals.size], p, cell, fade, density)
         if (leap >= 1f) {
-            drawCircle(p.crystalHighlights[hue], cell * (.36f + .1f * jitter(i, beat)), Offset(tx, ty), .9f * fade, ink.thin)
+            drawCircle(p.crystalGlows[hue], cell * (.36f + .1f * jitter(i, beat)), Offset(tx, ty), .9f * fade, ink.thin)
         }
     }
-    drawCircle(p.crystalHighlights[hue], cell * (.3f + .34f * easeOut(t)), Offset(x, y), fade, ink.thin)
+    drawCircle(p.crystalGlows[hue], cell * (.3f + .34f * easeOut(t)), Offset(x, y), fade, ink.thin)
     drawCircle(p.specular, cell * .24f * fade, Offset(x, y), fade)
 }
 
@@ -334,10 +334,10 @@ private const val BOLT = 5
 /** Light closes in on the new special, then flashes off it. */
 private fun DrawScope.forge(x: Float, y: Float, t: Float, hue: Int, p: Palette, ink: CrystalInk, cell: Float) {
     val center = Offset(x, y)
-    if (t < .4f) drawCircle(p.crystalHighlights[hue], cell * (1.05f - 1.5f * t), center, t / .4f, ink.thin)
+    if (t < .4f) drawCircle(p.crystalGlows[hue], cell * (1.05f - 1.5f * t), center, t / .4f, ink.thin)
     val burst = unit(t, .3f, .7f)
     if (burst > 0f) {
-        drawCircle(p.specular, cell * (.35f + .4f * easeOut(burst)), center, .8f * (1 - burst), ink.thin)
+        drawCircle(p.core(p.crystals[hue]), cell * (.35f + .4f * easeOut(burst)), center, .8f * (1 - burst), ink.thin)
         drawCircle(p.specular, cell * .5f, center, .45f * (1 - burst) * (1 - burst))
     }
 }
@@ -350,7 +350,7 @@ private fun DrawScope.strike(x: Float, y: Float, t: Float, p: Palette, ink: Crys
         val a = i * PI.toFloat() / 3 + .4f
         val from = cell * (.15f + .35f * easeOut(t))
         val to = cell * (.3f + .75f * easeOut(t))
-        drawLine(p.specular, Offset(x + cos(a) * from, y + sin(a) * from), Offset(x + cos(a) * to, y + sin(a) * to), cell * .06f,
+        drawLine(p.core(p.steel), Offset(x + cos(a) * from, y + sin(a) * from), Offset(x + cos(a) * to, y + sin(a) * to), cell * .06f,
             StrokeCap.Round, alpha = fade)
     }
 }
@@ -359,10 +359,10 @@ private fun DrawScope.strike(x: Float, y: Float, t: Float, p: Palette, ink: Crys
 private fun DrawScope.star(x: Float, y: Float, t: Float, p: Palette, cell: Float) {
     val fade = 1 - t
     val long = cell * 1.5f * (1 - .5f * t)
-    drawCircle(p.specular, cell * .55f * fade, Offset(x, y), .95f * fade)
+    drawCircle(p.core(p.nova), cell * .55f * fade, Offset(x, y), .95f * fade)
     for (i in 0..1) {
         val a = PI.toFloat() / 4 + i * PI.toFloat() / 2
-        drawLine(p.specular, Offset(x - cos(a) * long, y - sin(a) * long), Offset(x + cos(a) * long, y + sin(a) * long), cell * .07f,
+        drawLine(p.core(p.nova), Offset(x - cos(a) * long, y - sin(a) * long), Offset(x + cos(a) * long, y + sin(a) * long), cell * .07f,
             StrokeCap.Round, alpha = .9f * fade)
     }
 }
@@ -374,7 +374,7 @@ private fun DrawScope.annihilation(x: Float, y: Float, t: Float, p: Palette, ink
         if (local <= 0f || local >= 1f) continue
         val radius = cell * (.3f + 9.5f * easeOut(local))
         drawCircle(p.crystals[i], radius, Offset(x, y), .5f * (1 - local), ink.wide)
-        drawCircle(p.crystalHighlights[i], radius, Offset(x, y), .95f * (1 - local), ink.thin)
+        drawCircle(p.crystalGlows[i], radius, Offset(x, y), .95f * (1 - local), ink.thin)
     }
     star(x, y, t, p, cell * 1.8f)
 }
@@ -401,7 +401,7 @@ private fun DrawScope.splinters(pool: ShardPool, now: Float, art: CrystalArt, ce
                 rotate(pool.spin[i] * 60f, Offset.Zero)
                 scale(size, size, Offset.Zero)
             }) {
-                drawPath(art.sparkle, p.crystalHighlights[hue], .9f)
+                drawPath(art.sparkle, p.crystalGlows[hue], .9f)
                 drawCircle(p.specular, cell * .13f, Offset.Zero)
             }
         } else {

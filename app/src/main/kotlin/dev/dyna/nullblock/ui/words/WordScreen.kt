@@ -146,7 +146,7 @@ private val STREAK_TOP = (1..20).first { WordFairnessSpec.multiplierQuarters(it,
 private fun WaveBadge(hud: WordHud) {
     val p = LocalPalette.current
     StatusBadge("Wave ${hud.wave}", "${hud.words}", p.zen, false, "Wave ${hud.wave}, ${hud.words} words") {
-        Text(if (hud.words == 1) "word" else "words", style = Type.tiny, color = p.zen, maxLines = 1)
+        Text(if (hud.words == 1) "word" else "words", style = Type.tiny, color = p.legible(p.zen), maxLines = 1)
     }
 }
 
@@ -204,6 +204,7 @@ private fun shown(callout: Callout?, now: Float): Float {
 private fun FindCallout(callout: Callout, slot: Int, fx: WordFxController, touch: WordTouch) {
     val p = LocalPalette.current
     val hue = p.blocks[slot]
+    val ground = p.wash(hue, if (callout.big) .34f else .24f)
     val shape = RoundedCornerShape(50)
     Row(Modifier.fillMaxHeight().graphicsLayer {
         val at = fx.clockMs - callout.atMs
@@ -212,10 +213,10 @@ private fun FindCallout(callout: Callout, slot: Int, fx: WordFxController, touch
         alpha = if (touch.anchor >= 0) 0f else shown(callout, fx.clockMs)
         scaleX = scale
         scaleY = scale
-    }.background(p.wash(hue, if (callout.big) .34f else .24f), shape).border(1.5.dp, hue, shape).padding(horizontal = 16.dp),
+    }.background(ground, shape).border(1.5.dp, hue, shape).padding(horizontal = 16.dp),
         Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
-        Text(callout.title, style = Type.title, color = if (callout.tone == CalloutTone.GOLD) p.warning else p.text, maxLines = 1, softWrap = false)
-        if (callout.detail.isNotEmpty()) Text(callout.detail, style = Type.heading, color = if (callout.big) p.text else hue, maxLines = 1,
+        Text(callout.title, style = Type.title, color = if (callout.tone == CalloutTone.GOLD) p.legible(p.warning, ground) else p.text, maxLines = 1, softWrap = false)
+        if (callout.detail.isNotEmpty()) Text(callout.detail, style = Type.heading, color = if (callout.big) p.text else p.legible(hue, ground), maxLines = 1,
             softWrap = false)
     }
 }
@@ -322,19 +323,20 @@ private fun ClueBank(session: WordSession, modifier: Modifier) {
 @Composable
 private fun OpenClue(word: PlacedWord, reveal: Int, aimed: Boolean, index: Int, session: WordSession) {
     val p = LocalPalette.current
-    val tint = when (reveal) {
+    val ground = if (aimed) p.wash(p.accent, .2f) else p.card
+    val tint = p.legible(when (reveal) {
         0 -> p.accent
         WordAbility.HINT_FIRST.level -> p.prism
         WordAbility.HINT_LETTER.level -> p.ember
         else -> p.nova
-    }
+    }, ground)
     val length = word.text.length
     val known = when (reveal) {
         0 -> null
         WordAbility.HINT_FIRST.level -> word.text.take(1) + "_".repeat(length - 1)
         else -> word.text
     }
-    Row(Modifier.fillMaxWidth().height(CLUE).background(if (aimed) p.wash(p.accent, .2f) else Color.Transparent)
+    Row(Modifier.fillMaxWidth().height(CLUE).background(if (aimed) ground else Color.Transparent)
         .clickable(role = Role.Button, onClickLabel = "Aim the next hint here") { session.aimAt(index) }
         .semantics(mergeDescendants = true) { selected = aimed }.padding(horizontal = 11.dp),
         Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {

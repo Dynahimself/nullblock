@@ -8,13 +8,17 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.DrawStyle
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import com.sun.management.ThreadMXBean
 import dev.dyna.nullblock.data.*
 import dev.dyna.nullblock.engine.*
 import dev.dyna.nullblock.flux.FxEvent
 import dev.dyna.nullblock.crystal.*
+import dev.dyna.nullblock.ui.components.BoardFloor
 import dev.dyna.nullblock.ui.crystal.*
 import dev.dyna.nullblock.ui.game.*
+import dev.dyna.nullblock.ui.theme.contrast
 import dev.dyna.nullblock.ui.theme.palette
 import dev.dyna.nullblock.ui.words.*
 import dev.dyna.nullblock.words.*
@@ -79,6 +83,12 @@ class DrawPerformanceAuditTest {
         }
 
         override fun drawPath(path: Path, color: Color, alpha: Float, style: DrawStyle, colorFilter: ColorFilter?,
+            blendMode: BlendMode) {
+            ops++
+            last = style
+        }
+
+        override fun drawPath(path: Path, brush: Brush, alpha: Float, style: DrawStyle, colorFilter: ColorFilter?,
             blendMode: BlendMode) {
             ops++
             last = style
@@ -173,6 +183,147 @@ class DrawPerformanceAuditTest {
             assertTrue("crystal $name allocates above probe overhead: $bytes", bytes <= control + 1)
         }
         job.cancel()
+    }
+
+    /** What every option of the PIECES and THEME tabs costs per frame, board by board, against an empty probe. */
+    private fun audit(name: String, scope: Probe = this.scope, frame: DrawScope.(Int) -> Unit) {
+        val control = measure("$name probe-control") { repeat(16) { drawRect(Color.Black) } }
+        val bytes = measure(name, scope, frame)
+        assertTrue("$name allocates above probe overhead: $bytes against $control", bytes <= control + 1)
+    }
+
+    /** Six in ten cells filled, with every special and armour at both strengths among them. */
+    private fun mixedBoard() = BoardState().apply {
+        val specials = SpecialTileType.entries
+        for (i in 0..63) if (i % 5 < 3) specials[i % specials.size].let {
+            setCell(i, (i % 8).toByte(), it, if (it == SpecialTileType.ARMOR) (1 + i / 8 % 2).toByte() else 0)
+        }
+    }
+
+    @Test fun everyBlockTextureDrawsWithoutAllocating() {
+        val g = PlayfieldGeometry(1080f, 1700f, 3f, TrayLayout.STANDARD)
+        val board = mixedBoard()
+        val strokes = FieldStrokes(3f)
+        val piece = TrayPiece(PieceCatalog["TROMINO_3x1"])
+        // One theme with pattern cues, one on paper: between them they take every branch.
+        for (theme in listOf(AppTheme.HIGH_CONTRAST, AppTheme.SAKURA_CREAM)) for (style in BlockStyle.entries) {
+            val art = BlockArt(theme.palette, style, g.cell)
+            val floor = BoardFloor(theme.palette, BoardSurface.RECESSED, 3f)
+            audit("blocks $style $theme") {
+                board(board, art, floor, g, 3f)
+                ghost(board, piece, 0, GhostPreview.FULL, art.palette, g, 3f, strokes)
+                with(art) { drawPiece(piece, 40f, 1500f, .6f, .9f) }
+            }
+        }
+    }
+
+    @Test fun everyGemFinishDrawsWithoutAllocating() {
+        val g = CrystalGeometry(996f, 1200f, 3f)
+        val specials = CrystalSpecial.entries
+        val board = quietBoard(specials = (0..63).associateWith { specials[it % 5] })
+        assertEquals("the presets wear every shape there is", GemShape.entries.toSet(), GemPreset.entries.flatMap { it.shapes }.toSet())
+        // Again one theme with pattern cues and one on paper, where the foil is laid differently.
+        for (theme in listOf(AppTheme.HIGH_CONTRAST, AppTheme.SAKURA_CREAM)) for (style in CrystalStyle.entries) for (preset in GemPreset.entries) {
+            val art = CrystalArt(theme.palette, g.cell, style, preset.shapes)
+            audit("gems $style $preset $theme") {
+                for (i in 0..63) with(art) {
+                    drawGem(i % 8 * cell, i / 8 * cell, board.color(i), board.special(i), if (i % 7 == 0) 1.1f else 1f, if (i % 9 == 0) .3f else 1f)
+                }
+            }
+        }
+    }
+
+    @Test fun everyLetterTileAndBoardSurfaceDrawsWithoutAllocating() {
+        val words = WordGeometry(10, 996f, 996f, 3f)
+        val puzzle = WordEngine(WordRunInfo(WordMode.CLASSIC, 5, WordCategory.NATURE)).puzzle
+        val page = Probe(Canvas(Paper()))
+        for (surface in BoardSurface.entries) for (style in WordTileStyle.entries) {
+            val art = WordArt(AppTheme.HIGH_CONTRAST.palette, words.cell, 3f, style, surface)
+            audit("letters $style on $surface", page) {
+                letterWell(art, words, 3f)
+                foundPill(puzzle.words[0].path, 0, 1f, art, words)
+                letters(puzzle.grid, art, words)
+            }
+        }
+        val blocks = PlayfieldGeometry(1080f, 1700f, 3f, TrayLayout.STANDARD)
+        val crystals = CrystalGeometry(996f, 1200f, 3f)
+        val board = mixedBoard()
+        for (surface in BoardSurface.entries) for (theme in listOf(AppTheme.HIGH_CONTRAST, AppTheme.OCEAN_BREEZE)) {
+            val floor = BoardFloor(theme.palette, surface, 3f)
+            val art = BlockArt(theme.palette, BlockStyle.BEVEL_TACTILE, blocks.cell)
+            audit("block board on $surface $theme") { board(board, art, floor, blocks, 3f) }
+            audit("crystal board on $surface $theme") { crystalWell(floor, crystals, 3f) }
+        }
+    }
+
+    /** A letter on every tile, board surface and theme, bare and under the pills that may cover it. */
+    @Test fun lettersStayCrispOnEveryTile() {
+        for (theme in AppTheme.entries) for (surface in BoardSurface.entries) for (style in WordTileStyle.entries) {
+            val p = theme.palette
+            val art = WordArt(p, 99f, 3f, style, surface)
+            val grounds = if (style != WordTileStyle.CLEAN_INK) art.tiles.tones else when (surface) {
+                BoardSurface.RECESSED -> listOf(art.page)
+                BoardSurface.CHECKER -> listOf(art.floor.light, art.floor.dark)
+                BoardSurface.SOFT_GLOW -> listOf(art.floor.glow, p.cell, art.floor.dusk)
+            }
+            for (ground in grounds) {
+                val bare = contrast(art.tiles.ink, ground)
+                assertTrue("$theme $style $surface: $bare", bare >= 6f)
+                val rune = contrast(art.runeInk, ground)
+                assertTrue("$theme $style $surface rune: $rune", rune >= 4.5f)
+                for (hue in p.blocks) contrast(art.tiles.ink, hue.copy(alpha = WordArt.PILL).compositeOver(ground)).let {
+                    assertTrue("$theme $style $surface under a found pill: $it", it >= 4.5f)
+                }
+                contrast(art.tiles.ink, p.accent.copy(alpha = WordArt.SWIPE).compositeOver(ground)).let {
+                    assertTrue("$theme $style $surface under the swipe: $it", it >= 4.5f)
+                }
+            }
+        }
+    }
+
+    /** Gradients are the one thing here with a native shader behind it. It must be made once per canvas size, not per frame. */
+    @Test fun gradientsKeepTheirShader() {
+        val art = CrystalArt(AppTheme.SAKURA_CREAM.palette, 120f, CrystalStyle.GLOSSY_CANDY)
+        val floor = BoardFloor(AppTheme.SAKURA_CREAM.palette, BoardSurface.SOFT_GLOW, 3f)
+        val real = CanvasDrawScope()
+        val canvas = Canvas(ImageBitmap(960, 960))
+        fun frame() = real.draw(Density(3f), LayoutDirection.Ltr, canvas, Size(960f, 960f)) {
+            crystalWell(floor, CrystalGeometry(960f, 960f, 3f), 3f)
+            for (i in 0..63) with(art) { drawGem(i % 8 * cell, i / 8 * cell, i % 6) }
+        }
+        fun shaders() = brushes(art) + brushes(floor)
+        frame()
+        val first = shaders().map(::shaderOf)
+        assertTrue("${first.size} gradients", first.size >= 7 && first.none { it == null })
+        repeat(5) { frame() }
+        shaders().map(::shaderOf).forEachIndexed { i, shader -> assertSame(first[i], shader) }
+    }
+
+    /** Every brush reachable from [root] through its own fields, arrays and lazies. */
+    private fun brushes(root: Any): List<ShaderBrush> {
+        val seen = java.util.IdentityHashMap<Any, Unit>()
+        val found = mutableListOf<ShaderBrush>()
+        fun visit(at: Any?) {
+            if (at == null || at is String || at is Number || at is Boolean || at is Enum<*> || seen.put(at, Unit) != null) return
+            when {
+                at is ShaderBrush -> found += at
+                at is Lazy<*> -> if (at.isInitialized()) visit(at.value)
+                at is Array<*> -> at.forEach(::visit)
+                at.javaClass.name.startsWith("dev.dyna.nullblock.ui") && at !is dev.dyna.nullblock.ui.theme.Palette ->
+                    for (field in at.javaClass.declaredFields) if (!field.type.isPrimitive && !java.lang.reflect.Modifier.isStatic(field.modifiers)) {
+                        field.isAccessible = true
+                        visit(field.get(at))
+                    }
+            }
+        }
+        visit(root)
+        return found
+    }
+
+    /** Compose keeps the platform shader inside a wrapper of its own. */
+    private fun shaderOf(brush: ShaderBrush): Any? {
+        val wrapper = ShaderBrush::class.java.getDeclaredField("internalTransformShader").apply { isAccessible = true }.get(brush) ?: return null
+        return wrapper.javaClass.declaredFields.first { it.type == android.graphics.Shader::class.java }.apply { isAccessible = true }.get(wrapper)
     }
 
     /** Ten by ten letters, eight pills, runes, a hint and a live swipe, then the brightest find HYPER can throw at them. */

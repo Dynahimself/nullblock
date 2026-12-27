@@ -99,7 +99,7 @@ private fun DrawScope.lightTube(across: Boolean, at: Float, glow: Float, open: F
     val thread = if (across) Offset(near, middle) else Offset(middle, near)
     val end = if (across) Offset(far, middle) else Offset(middle, far)
     drawLine(p.zen, thread, end, cell * .3f, StrokeCap.Round, alpha = .22f * glow)
-    drawLine(p.specular, thread, end, cell * .06f, StrokeCap.Round, alpha = .7f * glow)
+    drawLine(p.core(p.zen), thread, end, cell * .06f, StrokeCap.Round, alpha = .7f * glow)
 }
 
 /** A relieved tile loses its weight: it lightens, drifts up and thins out. Nothing bursts. */
@@ -192,8 +192,8 @@ private fun DrawScope.front(horizontal: Boolean, start: Float, end: Float, middl
             alpha = fade * if (layer == 0) .3f else .95f)
     }
     val spark = cell * .2f * fade
-    if (start > 0f) drawCircle(p.specular, spark, if (horizontal) Offset(from, middle) else Offset(middle, from), fade)
-    if (end < board) drawCircle(p.specular, spark, if (horizontal) Offset(to, middle) else Offset(middle, to), fade)
+    if (start > 0f) drawCircle(p.core(p.accent), spark, if (horizontal) Offset(from, middle) else Offset(middle, from), fade)
+    if (end < board) drawCircle(p.core(p.accent), spark, if (horizontal) Offset(to, middle) else Offset(middle, to), fade)
 }
 
 private fun DrawScope.nova(age: Float, x: Float, y: Float, cell: Float, ink: FxInk, p: Palette) {
@@ -205,7 +205,7 @@ private fun DrawScope.nova(age: Float, x: Float, y: Float, cell: Float, ink: FxI
     drawCircle(p.ember, cell * 1.75f * reach, center, .34f * fade)
     drawCircle(p.nova, cell * 1.1f * (1 - t * .6f), center, .75f * fade * fade)
     drawCircle(p.nova, cell * (.3f + 1.85f * reach), center, fade, ink.ring)
-    drawCircle(p.specular, cell * (.2f + 1.5f * reach), center, .8f * fade, ink.thinRing)
+    drawCircle(p.core(p.ember), cell * (.2f + 1.5f * reach), center, .8f * fade, ink.thinRing)
 }
 
 private fun DrawScope.prism(age: Float, x: Float, y: Float, cell: Float, board: Float, p: Palette) {
@@ -259,7 +259,7 @@ private fun DrawScope.squares(pool: ParticlePool, now: Float, p: Palette, cell: 
         val y = pool.y[i] * cell
         if (pool.color[i] == ParticlePool.MOTE) {
             drawCircle(p.zen, side * 1.9f, Offset(x, y), .3f * (1 - t))
-            drawCircle(p.specular, side * .8f, Offset(x, y), .9f * (1 - t))
+            drawCircle(p.core(p.zen), side * .8f, Offset(x, y), .9f * (1 - t))
             continue
         }
         withTransform({

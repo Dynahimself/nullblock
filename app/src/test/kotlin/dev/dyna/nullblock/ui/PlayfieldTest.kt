@@ -150,6 +150,7 @@ class PlayfieldTest : GraphTest() {
         // Database answers arrive in real time, so wait for what they put on screen.
         for ((tab, landmark) in listOf("TELEMETRY" to "No finished runs here", "SETTINGS" to "Thumb lift", "PLAY" to "Board, ")) {
             click(tab)
+            if (tab == "SETTINGS") click("FEEL")
             await(landmark)
             assertStill(tab)
         }
@@ -168,6 +169,7 @@ class PlayfieldTest : GraphTest() {
             click("Close")
         }
         click("SETTINGS")
+        click("DATA")
         await("RESET ALL STATS")
         click("RESET ALL STATS")
         await("Reset all stats?")

@@ -82,13 +82,17 @@ class CrystalScreensTest : GraphTest() {
     /** Every cut and every special in every theme, large enough to judge the drawing itself. */
     @Test fun gemSheet() = onPhone({
         Column {
-            for (theme in AppTheme.entries) NullBlockTheme(AppSettings(theme = theme)) {
-                val p = LocalPalette.current
-                Column(Modifier.fillMaxWidth().weight(1f).background(p.well).padding(8.dp), Arrangement.SpaceEvenly) {
-                    for (special in listOf(CrystalSpecial.NONE, CrystalSpecial.BEAM_H, CrystalSpecial.BEAM_V, CrystalSpecial.NOVA,
-                        CrystalSpecial.PRISM)) Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
-                        for (color in CrystalColor.entries) CrystalGlyph(color, if (special == CrystalSpecial.NONE) 56.dp else 32.dp,
-                            special = special)
+            for (pair in AppTheme.entries.chunked(2)) Row(Modifier.fillMaxWidth().weight(1f)) {
+                for (theme in pair) NullBlockTheme(AppSettings(theme = theme)) {
+                    val p = LocalPalette.current
+                    BoxWithConstraints(Modifier.weight(1f).fillMaxHeight().background(p.well).padding(4.dp)) {
+                        // The largest square that leaves every cut and every special whole, however many themes there are.
+                        val side = minOf(maxWidth / CrystalColor.entries.size, maxHeight / CrystalSpecial.entries.size)
+                        Column(Modifier.fillMaxSize(), Arrangement.SpaceEvenly) {
+                            for (special in CrystalSpecial.entries) Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly) {
+                                for (color in CrystalColor.entries) CrystalGlyph(color, side, special = special)
+                            }
+                        }
                     }
                 }
             }
@@ -327,6 +331,7 @@ class CrystalScreensTest : GraphTest() {
             // From Settings, either game's rules, whichever is being played.
             click("SETTINGS")
             idle(200)
+            click("DATA")
             click("FAIRNESS AND SCORING")
             idle(400)
             click("BLOCK")

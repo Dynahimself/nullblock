@@ -39,12 +39,13 @@ data class Callout(val title: String, val detail: String, val row: Float, val bi
 internal fun BoardCallout(callout: Callout?, clock: () -> Float, centerX: Float, top: Float, board: Float, cell: Float) {
     if (callout == null) return
     val p = LocalPalette.current
-    val tint = when (callout.tone) {
+    // The rim is what the letters are read against, whatever tiles lie under it.
+    val tint = p.legible(when (callout.tone) {
         CalloutTone.PLAIN -> p.text
         CalloutTone.GOLD -> p.warning
         CalloutTone.ZEN -> p.zen
         CalloutTone.PRISM -> p.prism
-    }
+    }, p.crust)
     Column(
         Modifier.layout { measurable, room ->
             // One line at its natural width, scaled down only when it would overrun the board.
@@ -72,12 +73,12 @@ internal fun BoardCallout(callout: Callout?, clock: () -> Float, centerX: Float,
     ) {
         OutlinedText(callout.title, if (callout.big) Type.score else Type.hero, tint)
         if (callout.detail.isNotEmpty()) {
-            OutlinedText(callout.detail, Type.title, if (callout.tone == CalloutTone.ZEN) p.text else p.accent)
+            OutlinedText(callout.detail, Type.title, if (callout.tone == CalloutTone.ZEN) p.text else p.legible(p.accent, p.crust))
         }
     }
 }
 
-/** Lettering with a solid dark rim. It stays readable over any mix of tiles. */
+/** Lettering with a solid rim in the crust's tone. It stays readable over any mix of tiles. */
 @Composable
 private fun OutlinedText(text: String, style: TextStyle, color: Color) {
     val density = LocalDensity.current

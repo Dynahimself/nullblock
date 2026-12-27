@@ -140,8 +140,9 @@ private fun FindRow(find: WordFindRecord, slowest: Long) {
 @Composable
 private fun Tag(text: String, tint: Color) {
     val p = LocalPalette.current
-    Text(text, style = Type.tiny, color = tint, maxLines = 1, softWrap = false,
-        modifier = Modifier.background(p.wash(tint, .16f), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp))
+    val ground = p.wash(tint, .16f)
+    Text(text, style = Type.tiny, color = p.legible(tint, ground), maxLines = 1, softWrap = false,
+        modifier = Modifier.background(ground, RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp))
 }
 
 /** The last board with its answers: pills where a word was found, dashes where one was missed, filler stepped back. */
@@ -167,7 +168,7 @@ internal fun SolvedBoard(state: WordSnapshot, most: Dp, modifier: Modifier = Mod
             else foundPill(path, order % WordEngine.PALETTE_SLOTS, 1f, art, g)
         }
         with(art.letters) {
-            for (i in 0 until n * n) letter(puzzle.grid.letter(i), g.centerX(i), g.centerY(i), if (inWord[i]) p.text else p.faint,
+            for (i in 0 until n * n) letter(puzzle.grid.letter(i), g.centerX(i), g.centerY(i), if (inWord[i]) art.tiles.ink else art.tiles.quiet,
                 if (inWord[i]) 1f else .55f)
         }
     }

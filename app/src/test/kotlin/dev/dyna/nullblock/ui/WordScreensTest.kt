@@ -375,6 +375,7 @@ class WordScreensTest : GraphTest() {
             // From Settings, any game's rules, whichever is being played.
             click("SETTINGS")
             idle(200)
+            click("DATA")
             click("FAIRNESS AND SCORING")
             idle(400)
             click("CRYSTAL")

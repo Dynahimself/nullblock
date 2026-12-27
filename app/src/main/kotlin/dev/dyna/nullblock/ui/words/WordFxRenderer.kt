@@ -44,14 +44,14 @@ internal fun arriving(fx: WordFxController, now: Float, cell: Int, size: Int): F
 /** The letters while one wave replaces another. */
 internal fun DrawScope.dealLetters(fx: WordFxController, now: Float, next: WordGrid, art: WordArt, g: WordGeometry) {
     val old = fx.solved?.grid ?: return
-    val p = art.palette
+    val ink = art.tiles.ink
     with(art.letters) {
         if (now < fx.dealtAt) for (i in 0 until old.size * old.size) {
             val t = leaving(fx, now, i, old.size)
-            letter(old.letter(i), g.centerX(i), g.centerY(i) + g.cell * .25f * t * t, p.text, 1 - t, 1 - .35f * t)
+            letter(old.letter(i), g.centerX(i), g.centerY(i) + g.cell * .25f * t * t, ink, 1 - t, 1 - .35f * t)
         } else for (i in 0 until next.size * next.size) {
             val t = arriving(fx, now, i, next.size)
-            letter(next.letter(i), g.centerX(i), g.centerY(i) - g.cell * .55f * (1 - t), p.text, t)
+            letter(next.letter(i), g.centerX(i), g.centerY(i) - g.cell * .55f * (1 - t), ink, t)
         }
     }
 }
@@ -97,7 +97,7 @@ private fun DrawScope.miss(fx: WordFxController, now: Float, art: WordArt, g: Wo
 private fun DrawScope.lockIn(fx: WordFxController, now: Float, art: WordArt, g: WordGeometry) {
     val p = art.palette
     val end = fx.found.length - 1f
-    val glow = p.highlights[fx.slot]
+    val glow = p.blockGlows[fx.slot]
     val cool = 1 - unit(now, fx.tier.lock, fx.tier.flare)
     if (fx.density == WordFxDensity.SUBTLE) {
         along(fx.found, 0f, end, WordArt.FOUND, glow, .5f * cool * unit(now, 0f, fx.tier.lock), art, g, art.edge)
@@ -112,7 +112,7 @@ private fun DrawScope.lockIn(fx: WordFxController, now: Float, art: WordArt, g: 
             val reach = (if (hyper) 1.15f else .8f) - i * .32f
             val from = (head - reach).coerceIn(0f, end)
             val to = (head + reach * .5f).coerceIn(0f, end)
-            if (to > 0f && from < end) along(fx.found, from, to, WordArt.FOUND - i * .07f, p.specular, .13f + .05f * i, art, g)
+            if (to > 0f && from < end) along(fx.found, from, to, WordArt.FOUND - i * .07f, p.core(glow), .13f + .05f * i, art, g)
         }
     }
     if (cool <= 0f) return
@@ -138,7 +138,7 @@ private fun DrawScope.flare(fx: WordFxController, index: Int, now: Float, art: W
     }
     with(art.letters) {
         text(worth, 0, 3, x, y - g.cell * (.55f + .75f * easeOut(t)), p.crust, (fade * 2).coerceAtMost(1f) * .8f, .84f)
-        text(worth, 0, 3, x, y - g.cell * (.58f + .75f * easeOut(t)), p.nova, (fade * 2).coerceAtMost(1f), .8f)
+        text(worth, 0, 3, x, y - g.cell * (.58f + .75f * easeOut(t)), art.runeInk, (fade * 2).coerceAtMost(1f), .8f)
     }
 }
 
@@ -170,11 +170,11 @@ private fun DrawScope.reveal(fx: WordFxController, now: Float, art: WordArt, g: 
     val end = path.length - 1f
     val head = end * smooth(unit(t, .06f, .6f))
     val fade = 1 - unit(t, .6f, .4f)
-    along(path, 0f, head, WordArt.LIVE, tint, .34f * fade, art, g)
+    along(path, 0f, head, WordArt.LIVE, tint, WordArt.SWIPE * fade, art, g)
     val ray = path.direction
     val sun = Offset(x + ray.dc * g.cell * head, y + ray.dr * g.cell * head)
     drawCircle(tint, g.cell * .62f, sun, .3f * fade)
-    drawCircle(p.specular, g.cell * .5f, sun, .55f * fade, art.edge)
+    drawCircle(p.core(tint), g.cell * .5f, sun, .55f * fade, art.edge)
 }
 
 /** Rings chase the solved letters off the board. */
@@ -187,7 +187,7 @@ private fun DrawScope.ripple(fx: WordFxController, now: Float, art: WordArt, g: 
     for (i in 0 until rings) {
         val t = unit(now, fx.clearedAt + i * 70f, fx.tier.fade * 1.35f)
         if (t <= 0f || t >= 1f) continue
-        val tint = if (i == 0) p.highlights[fx.slot] else p.blocks[(fx.slot + i) % p.blocks.size]
+        val tint = if (i == 0) p.blockGlows[fx.slot] else p.blocks[(fx.slot + i) % p.blocks.size]
         drawCircle(tint, g.board * 1.25f * easeOut(t), Offset(x, y), (if (rings == 1) .5f else .75f) * (1 - t), art.ring(t))
     }
 }
@@ -231,7 +231,7 @@ private fun DrawScope.sparks(fx: WordFxController, now: Float, art: WordArt, g: 
             rotate(pool.spin[i] * 60f, Offset.Zero)
             scale(size, size, Offset.Zero)
         }) {
-            drawPath(art.star, if (hue < 0) p.nova else p.highlights[hue], .95f)
+            drawPath(art.star, if (hue < 0) p.nova else p.blockGlows[hue], .95f)
             drawCircle(p.specular, g.cell * .14f, Offset.Zero)
         }
     }

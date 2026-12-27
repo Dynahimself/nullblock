@@ -23,10 +23,11 @@ import dev.dyna.nullblock.crystal.CrystalFairnessSpec
 import dev.dyna.nullblock.crystal.CrystalSpecial
 import dev.dyna.nullblock.crystal.Grid
 import dev.dyna.nullblock.engine.BoardBitmask
+import dev.dyna.nullblock.ui.components.BoardFloor
+import dev.dyna.nullblock.ui.components.rememberBoardFloor
 import dev.dyna.nullblock.ui.game.BoardCallout
 import dev.dyna.nullblock.ui.game.FieldStrokes
 import dev.dyna.nullblock.ui.theme.LocalPalette
-import dev.dyna.nullblock.ui.theme.Palette
 import kotlin.math.abs
 
 /**
@@ -47,6 +48,7 @@ fun CrystalPlayfield(session: CrystalSession, modifier: Modifier = Modifier) {
         val art = rememberCrystalArt(geometry.cell)
         val ink = remember(palette, geometry) { CrystalInk(palette, geometry.cell) }
         val strokes = remember(density) { FieldStrokes(density) }
+        val floor = rememberBoardFloor()
         // Read at event time: a layout change must not restart a gesture in progress.
         val currentGeometry by rememberUpdatedState(geometry)
 
@@ -65,7 +67,7 @@ fun CrystalPlayfield(session: CrystalSession, modifier: Modifier = Modifier) {
             translationY = fx.shake(now, vertical = true) * density
         }
         Box(Modifier.fillMaxSize().crystalInput(session, touch) { currentGeometry }) {
-            Canvas(Modifier.fillMaxSize().graphicsLayer()) { well(palette, geometry, density, strokes) }
+            Canvas(Modifier.fillMaxSize().graphicsLayer()) { crystalWell(floor, geometry, density) }
             Canvas(shaken) {
                 session.revision
                 fx.trigger
@@ -197,22 +199,15 @@ private suspend fun AwaitPointerEventScope.takeAim(session: CrystalSession, touc
 
 // Drawing
 
-/** The recessed board. A checker of two depths leads the eye along rows and columns. */
-internal fun DrawScope.well(p: Palette, g: CrystalGeometry, density: Float, strokes: FieldStrokes) {
-    val corner = CornerRadius(13 * density)
-    drawRoundRect(p.well, Offset(g.wellLeft, g.wellTop), Size(g.well, g.well), corner)
-    drawRoundRect(p.hairline, Offset(g.wellLeft, g.wellTop), Size(g.well, g.well), corner, strokes.well)
-    slots(p, g.boardLeft, g.boardTop, g.cell)
+/** The empty board. The gems lie on it in a layer of their own. */
+internal fun DrawScope.crystalWell(floor: BoardFloor, g: CrystalGeometry, density: Float) = with(floor) {
+    well(g.wellLeft, g.wellTop, g.well, 13 * density)
+    slots(floor, g.boardLeft, g.boardTop, g.cell)
 }
 
-internal fun DrawScope.slots(p: Palette, left: Float, top: Float, cell: Float) {
-    val gap = cell * .03f
-    val hollow = Size(cell - 2 * gap, cell - 2 * gap)
-    val round = CornerRadius(cell * .17f)
-    for (i in 0..63) {
-        drawRoundRect(p.cell, Offset(left + i % 8 * cell + gap, top + i / 8 * cell + gap), hollow, round,
-            alpha = if ((i / 8 + i) % 2 == 0) 1f else .55f)
-    }
+internal fun DrawScope.slots(floor: BoardFloor, left: Float, top: Float, cell: Float) = with(floor) {
+    lines(left, top, 8, cell)
+    for (i in 0..63) slot(left, top, i % 8, i / 8, cell)
 }
 
 private fun DrawScope.gems(board: CrystalBoardView, held: Int, aim: CrystalAim, art: CrystalArt, g: CrystalGeometry) {

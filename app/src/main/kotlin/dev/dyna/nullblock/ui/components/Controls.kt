@@ -83,7 +83,8 @@ private fun <T> RowScope.Segment(option: T, on: Boolean, onSelect: (T) -> Unit, 
     val share = if (!fitted) 1f else label(option).length + if (icon == null) 3.2f else 9.2f
     Box(
         Modifier.weight(share).fillMaxHeight().clip(RoundedCornerShape(8.dp))
-            .background(if (!on) Color.Transparent else if (strong) p.accent else p.raised)
+            .then(if (!on) Modifier else if (strong) Modifier.background(p.accent) else Modifier.background(p.chosen, RoundedCornerShape(8.dp))
+                .border(1.dp, p.raised, RoundedCornerShape(8.dp)))
             .selectable(on, role = Role.RadioButton) { onSelect(option) },
         contentAlignment = Alignment.Center
     ) {
@@ -110,7 +111,7 @@ fun KeyButton(
     val pressed by source.collectIsPressedAsState()
     val face = when {
         !enabled -> p.surface.copy(alpha = .45f)
-        tint != null -> tint
+        tint != null -> p.legible(tint)
         tone == KeyTone.PRIMARY -> p.accent
         tone == KeyTone.DANGER -> p.danger
         else -> p.surface
@@ -134,7 +135,7 @@ fun KeyButton(
     ) {
         if (icon != null) GlyphIcon(icon, ink, side = if (detail == null) 18.dp else 16.dp)
         Text(text, style = Type.key, color = ink, maxLines = 1, softWrap = false)
-        if (detail != null) Text(detail, style = Type.key, color = ink.copy(alpha = .78f), maxLines = 1, softWrap = false)
+        if (detail != null) Text(detail, style = Type.key, color = if (filled && p.isLight) ink else ink.copy(alpha = .78f), maxLines = 1, softWrap = false)
     }
 }
 

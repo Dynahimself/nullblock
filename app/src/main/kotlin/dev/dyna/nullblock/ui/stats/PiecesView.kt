@@ -51,10 +51,10 @@ internal fun PiecesView(queries: LabQueries) {
                             .padding(vertical = 10.dp, horizontal = 6.dp), horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         PieceGlyph(PieceCatalog[piece.pieceId], 58.dp, maxCell = .22f)
-                        Text(pieceLabel(piece.pieceId), style = Type.label, color = p.subtext, maxLines = 1,
+                        Text(pieceLabel(piece.pieceId), style = Type.label, color = p.legible(p.subtext, p.well), maxLines = 1,
                             overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
                         Text(if (piece.killerCount == 1L) "1 kill" else "${piece.killerCount} kills", style = Type.stat, color = p.text)
-                        Text(percent(piece.killerCount * 100.0 / deaths) + " of losses", style = Type.tiny, color = p.subtext)
+                        Text(percent(piece.killerCount * 100.0 / deaths) + " of losses", style = Type.tiny, color = p.legible(p.subtext, p.well))
                     }
                 }
                 repeat(3 - nemeses.size) { Spacer(Modifier.weight(1f)) }
@@ -68,7 +68,7 @@ internal fun PiecesView(queries: LabQueries) {
                 Text("Piece", style = Type.tiny, color = p.faint, modifier = Modifier.weight(1f))
                 for ((name, column) in listOf("Draws" to PieceSort.DRAWS, "Think" to PieceSort.THINK, "Clear" to PieceSort.CLEARS,
                     "Missed" to PieceSort.MISSED, "Kills" to PieceSort.KILLERS)) {
-                    Text(name, style = Type.tiny, color = if (column == sort) p.accent else p.faint, textAlign = TextAlign.End,
+                    Text(name, style = Type.tiny, color = if (column == sort) p.legible(p.accent) else p.faint, textAlign = TextAlign.End,
                         modifier = Modifier.width(if (column == PieceSort.KILLERS) 34.dp else 43.dp))
                 }
             }

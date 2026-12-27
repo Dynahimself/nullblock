@@ -183,7 +183,7 @@ fun NullBlockRoot(graph: AppGraph, initialTab: Tab = Tab.PLAY, lab: LabState = r
                 }
             }
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 64.dp)) {
-                Snackbar(it, containerColor = p.raised, contentColor = p.text, shape = RoundedCornerShape(12.dp))
+                Snackbar(it, containerColor = p.notice, contentColor = p.onNotice, shape = RoundedCornerShape(12.dp))
             }
         }
     }

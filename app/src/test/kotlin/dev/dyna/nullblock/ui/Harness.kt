@@ -119,6 +119,12 @@ internal class CountingFrameClock : MonotonicFrameClock {
 internal class Phone(private val activity: MainActivity, statusDp: Int = 28, navDp: Int = 16, content: @Composable () -> Unit) {
     val view = ComposeView(activity)
     val frames = CountingFrameClock()
+    /** In pixels. A longer screen shows a page that scrolls on a real one in a single picture. */
+    var height = 2400
+        set(value) {
+            field = value
+            idle(100)
+        }
     private val scope = CoroutineScope(Dispatchers.Main + frames + Job())
     private val recomposer = Recomposer(scope.coroutineContext)
 
@@ -161,8 +167,8 @@ internal class Phone(private val activity: MainActivity, statusDp: Int = 28, nav
 
     private fun measure() {
         fun exact(size: Int) = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY)
-        view.measure(exact(1080), exact(2400))
-        view.layout(0, 0, 1080, 2400)
+        view.measure(exact(1080), exact(height))
+        view.layout(0, 0, 1080, height)
         // Nodes below the root are otherwise measured only by the next draw.
         root().measureAndLayoutForTest()
     }
@@ -239,7 +245,7 @@ internal class Phone(private val activity: MainActivity, statusDp: Int = 28, nav
 
     fun render(): Bitmap {
         idle(16)
-        return Bitmap.createBitmap(1080, 2400, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
+        return Bitmap.createBitmap(1080, height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
     }
 
     fun png(name: String): File {

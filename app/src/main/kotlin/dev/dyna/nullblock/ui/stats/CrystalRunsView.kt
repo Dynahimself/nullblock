@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -122,13 +121,13 @@ private fun SeriesTitle(name: String, value: String?) = Text(if (value == null) 
 /** The board a run ended on, in miniature. */
 @Composable
 internal fun FinalCrystals(board: CrystalBoardView, side: Dp) {
-    val p = LocalPalette.current
+    val floor = rememberBoardFloor()
     val density = LocalDensity.current
     val frame = with(density) { 4.dp.toPx() }
     val art = rememberCrystalArt((with(density) { side.toPx() } - 2 * frame) / 8)
     Canvas(Modifier.size(side).semantics { contentDescription = "Final board" }) {
-        drawRoundRect(p.well, size = size, cornerRadius = CornerRadius(10.dp.toPx()))
-        slots(p, frame, frame, art.cell)
+        with(floor) { well(0f, 0f, size.width, 10.dp.toPx(), edged = false) }
+        slots(floor, frame, frame, art.cell)
         for (i in 0..63) with(art) { drawGem(frame + i % 8 * cell, frame + i / 8 * cell, board.color(i), board.special(i)) }
     }
 }

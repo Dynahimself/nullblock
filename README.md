@@ -40,7 +40,7 @@ Every move stays in SQLite on your phone. The Telemetry tab covers all three gam
 
 ## Look and feel
 
-Catppuccin Mocha is the default, with AMOLED, Nord and High Contrast beside it. Every colour, down to the facets of the gems, is a token in [`Palette.kt`](app/src/main/kotlin/dev/dyna/nullblock/ui/theme/Palette.kt), and a test keeps it that way. Each game has its own effects setting: Block FX runs Full, Reduced or Minimal, while Crystal FX and Word FX run Off, Subtle, Rich or Hyper. All sounds are synthesised on the device.
+Catppuccin Mocha is the default of ten themes: Sakura Cream, Latte, Matcha Garden and Ocean Breeze are bright, while AMOLED, Nord, High Contrast, Sunset Arcade and Starlight Berry are dark. The pieces have their own choices. Blocks come in eight textures, letters on four kinds of tile and boards in three surfaces. Gems come in six finishes, and each of the six takes any of sixteen shapes. Every colour, down to the facets of the gems, is a token in [`Palette.kt`](app/src/main/kotlin/dev/dyna/nullblock/ui/theme/Palette.kt), and a test keeps it that way. Each game has its own effects setting: Block FX runs Full, Reduced or Minimal, while Crystal FX and Word FX run Off, Subtle, Rich or Hyper. All sounds are synthesised on the device.
 
 ## Track releases in Obtainium
 

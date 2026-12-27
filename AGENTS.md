@@ -1,0 +1,75 @@
+# NullBlock: agent guide
+
+Native Kotlin and Jetpack Compose puzzle app (`dev.dyna.nullblock`, minSdk 26) with three games: Block, Crystal (match-3) and Words (word search). Offline, no ads. Modes and rules are in [README.md](README.md).
+
+**Only the coordinator edits this file.** Workers and auditors: end your handoff with an `AGENTS.md updates` list, or `none`.
+
+## File map
+
+Main code is under `app/src/main/kotlin/dev/dyna/nullblock/`, tests mirror it under `app/src/test/`.
+
+| Path | What is there |
+| --- | --- |
+| `engine/`, `flux/` | Block rules, seeds and fairness, Flux tiles and abilities |
+| `crystal/` | Match-3 rules, resolver, move analyzer, snapshot codec |
+| `words/` | Word search rules, dictionary (`WordBank.kt`), grid weaver |
+| `telemetry/` | Record types and mode filters |
+| `data/` | SQLite (`NullBlockDatabase.kt`), writers, repositories, queries, export, settings |
+| `audio/` | `GameFeedback.kt` is the one seam to sound and haptics. `Synth.kt` generates every clip |
+| `ui/NullBlockRoot.kt`, `NullBlockApp.kt` | Navigation, and the app-wide singletons |
+| `ui/LiveSession.kt` | Shared clock and run lifecycle behind all three `*Session.kt` files |
+| `ui/game/`, `ui/crystal/`, `ui/words/` | One folder per game: screen, canvas, FX, session, sheets. Gem outlines/pixels are in `GemShapes.kt`, facets in `GemFacets.kt`, finishes in `CrystalArt.kt`; letter tiles in `LetterTiles.kt` |
+| `ui/components/BoardFloor.kt` | Shared board floor surfaces (`RECESSED`, `CHECKER`, `SOFT_GLOW`) |
+| `ui/stats/` | Telemetry Lab |
+| `ui/theme/Palette.kt` | The only place that names a raw colour |
+| `scripts/laptop-build.sh` | Build and test entry point |
+| `flake.nix`, `nix/` | Waydroid desktop launcher |
+
+Tests to copy from: `ui/Harness.kt`, `ui/CrystalHarness.kt` and `ui/WordHarness.kt` drive the UI. `crystal/Reference.kt` and `words/WordReference.kt` are independent rule oracles.
+
+## Build and test
+
+Builds run on the `laptop` SSH host, never locally. The script syncs the tree, runs Gradle and brings back reports, screenshots and APKs.
+
+```bash
+scripts/laptop-build.sh                                                    # all tests, debug and release APK
+scripts/laptop-build.sh compileDebugKotlin                                 # fastest compile check
+scripts/laptop-build.sh testDebugUnitTest --tests '*WordEngineTest*'       # one class
+scripts/laptop-build.sh -PcomposeCompilerReports=true testDebugUnitTest --rerun assembleDebug assembleRelease   # before handoff
+```
+
+- Work with single test classes and run the full command once at the end. A full run takes a minute or two.
+- One build runs at a time. The script waits for its lock, including across worktrees, so a quiet start is not a hang.
+- Test results: `app/build/test-results/`. Rendered screens: `app/build/screenshots/` (`settings.png` is written by `ScreensTest`, not `NativeScreenshotTest`; `Phone.height` in `ui/Harness.kt` captures a full scrolling page). Look at them after any UI change.
+- Pipe long output to a file and read only the failures.
+
+## Hard rules
+
+- **Zero idle work.** A still board, a covered board and a paused app draw no frames. No infinite transitions. Only the game on screen runs its clock.
+- **Zero steady-state allocation** in the engines, and none from drawing. Ranges, iterators and lambdas in hot paths count.
+- Every composable stays skippable.
+- **Colours come from `Palette.kt`** only. Text in a palette hue must use `p.legible(hue, ground)` with the real background (`PaletteTest` enforces it). Settings use discrete selectors, never sliders.
+- **Enum names are saved data** (settings, snapshots, SQLite). Never rename or remove one. Add new persisted enums to `app/proguard-rules.pro`.
+- **Database changes** need a higher `VERSION`, a migration from every older version, and a migration test. Upgrades never lose telemetry.
+- Seeds replay exactly. Changing how a seed deals pieces, gems or words breaks shared seeds and dailies.
+- K&R braces. No network access and no analytics.
+
+## Known unstable tests
+
+Each has been fixed once. If one fails again, check these causes first.
+
+| Test | Cause |
+| --- | --- |
+| `CrystalEngineTest.ordinarySwapsDoNotAllocate` | JIT warm-up: too few rounds before measuring |
+| `WordEngineTest.swipesDoNotAllocate` | Failed on real allocations in `WordGrid.kt`, so look for a new one before blaming the JIT |
+| `SessionTest.surgeAbilitiesSpendChargeAndSurviveARestart` | Random seed dealt an armor tile. Use fixed seeds in tests |
+| `idleFrames()` on the Telemetry tab | Query still loading. `await(...)` the page text first |
+
+## Releasing
+
+1. Raise `versionCode` and `versionName` in `app/build.gradle.kts`.
+2. Run the full command. The script checks the signature and the three ABIs.
+3. Tag `vX.Y.Z` and publish a GitHub release with the asset `NullBlock-vX.Y.Z.apk`. Obtainium follows these releases.
+4. Update `version` and `apkHash` in `flake.nix` to match the published APK.
+
+The signing key exists only on the build machine. Never regenerate, copy or commit it: a new key breaks updates for every installed copy.

@@ -15,9 +15,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -35,6 +32,7 @@ import dev.dyna.nullblock.ui.game.ModeBadge
 import dev.dyna.nullblock.ui.game.PieceGlyph
 import dev.dyna.nullblock.ui.game.StatGrid
 import dev.dyna.nullblock.ui.game.rememberBlockArt
+import dev.dyna.nullblock.ui.game.tiles
 import dev.dyna.nullblock.ui.theme.LocalPalette
 import dev.dyna.nullblock.ui.theme.Type
 
@@ -97,7 +95,7 @@ internal fun RunRow(score: Long, top: Boolean, startedAtMs: Long, onOpen: () -> 
     ) {
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                Text(grouped(score), style = Type.title, color = if (top) p.warning else p.text)
+                Text(grouped(score), style = Type.title, color = if (top) p.legible(p.warning) else p.text)
                 badge()
                 Text(whenPlayed(startedAtMs), style = Type.label, color = p.subtext, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -123,7 +121,7 @@ internal fun RunRow(score: Long, top: Boolean, startedAtMs: Long, onOpen: () -> 
 internal fun EndMark(ending: String) {
     val p = LocalPalette.current
     Box(Modifier.width(54.dp).height(38.dp).background(p.well, RoundedCornerShape(9.dp)), Alignment.Center) {
-        Text(ending.replace(' ', '\n'), style = Type.tiny, color = p.subtext, textAlign = TextAlign.Center)
+        Text(ending.replace(' ', '\n'), style = Type.tiny, color = p.legible(p.subtext, p.well), textAlign = TextAlign.Center)
     }
 }
 
@@ -240,19 +238,15 @@ private fun PostMortem(post: RunPostMortem, onNotice: (String) -> Unit) {
 
 @Composable
 internal fun DeathBoard(board: BoardView, side: Dp) {
-    val p = LocalPalette.current
+    val floor = rememberBoardFloor()
     val px = with(LocalDensity.current) { side.toPx() }
     val frame = with(LocalDensity.current) { 4.dp.toPx() }
     val art = rememberBlockArt((px - 2 * frame) / 8)
     Canvas(Modifier.size(side).semantics { contentDescription = "Final board" }) {
-        drawRoundRect(p.well, size = size, cornerRadius = CornerRadius(10.dp.toPx()))
-        val gap = art.cell * .05f
-        for (i in 0..63) {
-            val x = frame + i % 8 * art.cell
-            val y = frame + i / 8 * art.cell
-            if ((board.mask.bits shr i) and 1uL != 0uL) {
-                with(art) { drawTile(x, y, board.colorId(i).toInt(), board.special(i), board.armorHp(i).toInt()) }
-            } else drawRoundRect(p.cell, Offset(x + gap, y + gap), Size(art.cell - 2 * gap, art.cell - 2 * gap), CornerRadius(art.cell * .17f))
+        with(floor) {
+            well(0f, 0f, size.width, 10.dp.toPx(), edged = false)
+            lines(frame, frame, 8, art.cell)
         }
+        tiles(board, art, floor, frame, frame)
     }
 }

@@ -81,8 +81,9 @@ fun CrystalScreen(session: CrystalSession, settings: AppSettings, onGame: (Activ
 internal fun StatusBadge(name: String, value: String, tint: Color, live: Boolean, description: String,
     meter: @Composable () -> Unit) {
     val p = LocalPalette.current
+    val ground = if (live) p.wash(tint, .2f) else p.card
     Row(
-        Modifier.height(44.dp).background(if (live) p.wash(tint, .2f) else p.card, RoundedCornerShape(13.dp))
+        Modifier.height(44.dp).background(ground, RoundedCornerShape(13.dp))
             .border(1.dp, if (live) tint.copy(alpha = .65f) else p.hairline, RoundedCornerShape(13.dp))
             .padding(horizontal = 12.dp).clearAndSetSemantics { contentDescription = description },
         Arrangement.spacedBy(10.dp), Alignment.CenterVertically
@@ -91,7 +92,7 @@ internal fun StatusBadge(name: String, value: String, tint: Color, live: Boolean
             Text(name, style = Type.tiny, color = if (live) p.text else p.subtext, maxLines = 1)
             meter()
         }
-        Text(value, style = Type.hero, color = if (live) tint else p.text, maxLines = 1)
+        Text(value, style = Type.hero, color = if (live) p.legible(tint, ground) else p.text, maxLines = 1)
     }
 }
 

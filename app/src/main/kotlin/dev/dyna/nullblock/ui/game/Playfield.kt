@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
@@ -33,6 +34,8 @@ import dev.dyna.nullblock.data.AppSettings
 import dev.dyna.nullblock.data.GhostPreview
 import dev.dyna.nullblock.engine.*
 import dev.dyna.nullblock.flux.Axis
+import dev.dyna.nullblock.ui.components.BoardFloor
+import dev.dyna.nullblock.ui.components.rememberBoardFloor
 import dev.dyna.nullblock.ui.pieceLabel
 import dev.dyna.nullblock.ui.theme.LocalPalette
 import dev.dyna.nullblock.ui.theme.Palette
@@ -62,6 +65,7 @@ fun Playfield(session: GameSession, settings: AppSettings, modifier: Modifier = 
         val art = rememberBlockArt(geometry.cell)
         val inks = remember(geometry) { FxInk(geometry.cell) }
         val strokes = remember(density) { FieldStrokes(density) }
+        val floor = rememberBoardFloor()
         val lifted = settings.thumbLift.dp * density
         val layer = Modifier.fillMaxSize().graphicsLayer()
         // Read at event time: a layout change mid-drag must not restart the gesture and drop the piece.
@@ -84,7 +88,7 @@ fun Playfield(session: GameSession, settings: AppSettings, modifier: Modifier = 
         }) {
             Canvas(layer) {
                 session.revision
-                session.engine?.let { board(it.board, art, geometry, density, strokes) }
+                session.engine?.let { board(it.board, art, floor, geometry, density) }
             }
             Canvas(layer) {
                 session.revision
@@ -201,23 +205,20 @@ internal class FieldStrokes(density: Float) {
     val purge = Stroke(2.5f * density)
 }
 
-private fun DrawScope.board(board: BoardView, art: BlockArt, g: PlayfieldGeometry, density: Float, strokes: FieldStrokes) {
-    val p = art.palette
-    val corner = CornerRadius(13 * density)
-    drawRoundRect(p.well, Offset(g.wellLeft, g.wellTop), Size(g.well, g.well), corner)
-    drawRoundRect(p.hairline, Offset(g.wellLeft, g.wellTop), Size(g.well, g.well), corner, strokes.well)
-    val gap = g.cell * .045f
-    val hollow = Size(g.cell - 2 * gap, g.cell - 2 * gap)
-    val hollowCorner = CornerRadius(g.cell * .17f)
-    val outline = if (p.patternCues) strokes.well else null
+internal fun DrawScope.board(board: BoardView, art: BlockArt, floor: BoardFloor, g: PlayfieldGeometry, density: Float) {
+    with(floor) {
+        well(g.wellLeft, g.wellTop, g.well, 13 * density)
+        lines(g.boardLeft, g.boardTop, 8, g.cell)
+    }
+    tiles(board, art, floor, g.boardLeft, g.boardTop)
+}
+
+/** Every cell of [board], filled or not. */
+internal fun DrawScope.tiles(board: BoardView, art: BlockArt, floor: BoardFloor, left: Float, top: Float) {
     for (i in 0..63) {
-        val x = g.boardLeft + i % 8 * g.cell
-        val y = g.boardTop + i / 8 * g.cell
-        if ((board.mask.bits shr i) and 1uL == 0uL) {
-            drawRoundRect(p.cell, Offset(x + gap, y + gap), hollow, hollowCorner)
-            if (outline != null) drawRoundRect(p.surface, Offset(x + gap, y + gap), hollow, hollowCorner, outline)
-        } else {
-            with(art) { drawTile(x, y, board.colorId(i).toInt(), board.special(i), board.armorHp(i).toInt()) }
+        if ((board.mask.bits shr i) and 1uL == 0uL) with(floor) { slot(left, top, i % 8, i / 8, art.cell) }
+        else with(art) {
+            drawTile(left + i % 8 * cell, top + i / 8 * cell, board.colorId(i).toInt(), board.special(i), board.armorHp(i).toInt())
         }
     }
 }
@@ -329,7 +330,7 @@ internal fun DrawScope.floating(drag: DragController, piece: TrayPiece, lifted: 
     for (j in 0 until piece.def.cellCount) {
         val o = piece.def.offset(j)
         drawRoundRect(art.palette.umbra, Offset(left + o % 8 * cell + drop * .35f, top + o / 8 * cell + drop), shade,
-            CornerRadius(cell * .2f), alpha = .34f * t)
+            CornerRadius(cell * .2f), alpha = art.palette.dropAlpha * t)
     }
     with(art) { drawPiece(piece, left, top, scale) }
 }
@@ -360,12 +361,12 @@ private fun GhostCallout(session: GameSession, drag: DragController, g: Playfiel
                 val x = (drag.x - placeable.width / 2f).coerceIn(g.wellLeft, g.wellLeft + g.well - placeable.width)
                 placeable.place(IntOffset(x.roundToInt(), top.coerceAtLeast(g.wellTop - placeable.height - gap).roundToInt()))
             }
-        }.background(p.crust, RoundedCornerShape(9.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
+        }.background(p.crust, RoundedCornerShape(9.dp)).border(1.dp, p.hairline, RoundedCornerShape(9.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically
     ) {
-        if (forecast.perfect) Text("PERFECT!", style = Type.key, color = p.warning)
+        if (forecast.perfect) Text("PERFECT!", style = Type.key, color = p.legible(p.warning, p.crust))
         Text(if (forecast.lines == 1) "+1 LINE" else "+${forecast.lines} LINES", style = Type.key, color = p.text)
-        if (forecast.streak >= 2) Text("STREAK ×${forecast.streak}", style = Type.key, color = p.accent)
+        if (forecast.streak >= 2) Text("STREAK ×${forecast.streak}", style = Type.key, color = p.legible(p.accent, p.crust))
     }
 }
 

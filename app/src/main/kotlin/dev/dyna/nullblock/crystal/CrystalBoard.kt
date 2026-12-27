@@ -3,14 +3,8 @@ package dev.dyna.nullblock.crystal
 import dev.dyna.nullblock.engine.BoardBitmask
 import kotlin.math.abs
 
-/** Every hue has its own silhouette, so identity never rests on colour alone. */
-enum class CrystalCut { DIAMOND, HEX, TEARDROP, OCTAGON, PRISM_BAR, STAR }
-
-/** Ordinals are persisted and index the theme's crystal tokens. */
-enum class CrystalColor(val cut: CrystalCut) {
-    RUBY(CrystalCut.DIAMOND), AMBER(CrystalCut.HEX), EMERALD(CrystalCut.TEARDROP),
-    SAPPHIRE(CrystalCut.OCTAGON), AMETHYST(CrystalCut.PRISM_BAR), QUARTZ(CrystalCut.STAR)
-}
+/** Ordinals are persisted and index the theme's crystal tokens and the player's six gem shapes. */
+enum class CrystalColor { RUBY, AMBER, EMERALD, SAPPHIRE, AMETHYST, QUARTZ }
 
 /** Ordinals are persisted. */
 enum class CrystalSpecial {

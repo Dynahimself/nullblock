@@ -283,6 +283,7 @@ class ScreensTest : GraphTest() {
             png("extra_fairness")
             click("Close")
             click("SETTINGS")
+            click("FEEL")
             idle(300)
             for (text in listOf("Block FX", "Crystal FX", "Word FX", "Off", "Subtle", "Rich", "Hyper")) assertTrue(text, shows(text))
             assertTrue("in the order of the games", bounds("Block FX", true).top < bounds("Crystal FX", true).top &&
@@ -299,6 +300,7 @@ class ScreensTest : GraphTest() {
             assertEquals("each game keeps its own", CrystalFxDensity.RICH, graph.settings.settings.value.crystalFx)
             clickBeside("Word FX", "Rich")
             png("settings")
+            click("DATA")
             drag(540f, 1900f, 540f, 300f)
             touch(MotionEvent.ACTION_UP, 540f, 300f)
             idle(1200)
@@ -307,8 +309,11 @@ class ScreensTest : GraphTest() {
             click("RESET ALL STATS")
             assertTrue(shows("across Block, Crystal and Words, in all 15 modes"))
             click("CANCEL")
+            click("THEME")
             click("Nord")
+            click("PIECES")
             click("Wire")
+            click("FEEL")
             click("High")
             idle(50)
             with(graph.settings.settings.value) {

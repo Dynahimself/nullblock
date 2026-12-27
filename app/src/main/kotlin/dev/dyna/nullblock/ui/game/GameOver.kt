@@ -72,7 +72,7 @@ internal fun Emblem(title: String, caption: String, edge: Color, content: @Compo
             .border(1.dp, edge.copy(alpha = .55f), RoundedCornerShape(16.dp)).padding(10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text(title, style = Type.tiny, color = p.subtext, maxLines = 1)
+        Text(title, style = Type.tiny, color = p.legible(p.subtext, p.well), maxLines = 1)
         content()
         Text(caption, style = Type.label, color = p.text, maxLines = 1)
     }
@@ -98,7 +98,7 @@ internal fun ResultCard(headline: String, report: Any, score: Long, best: Long, 
     val entrance = rememberEntrance(report, delayMs, durationMs = 240)
     BackHandler(onBack = onDismiss)
     Box(
-        Modifier.fillMaxSize().graphicsLayer { alpha = entrance.value }.background(p.crust.copy(alpha = .8f))
+        Modifier.fillMaxSize().graphicsLayer { alpha = entrance.value }.background(p.veil)
             .absorbTouches().systemBarsPadding().padding(horizontal = 18.dp),
         contentAlignment = Alignment.Center
     ) {

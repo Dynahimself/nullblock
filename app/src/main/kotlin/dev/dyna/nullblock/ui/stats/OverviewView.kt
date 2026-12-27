@@ -88,7 +88,7 @@ private fun SummaryPanel(high: Long, average: Double, median: Double, stats: Lis
             for ((name, value) in listOf("High score" to grouped(high), "Average" to grouped(average), "Median" to grouped(median))) {
                 Column(Modifier.weight(1f)) {
                     Text(value, style = Type.hero.copy(fontSize = Type.title.fontSize * 1.14f),
-                        color = if (name == "High score") p.warning else p.text, maxLines = 1)
+                        color = if (name == "High score") p.legible(p.warning) else p.text, maxLines = 1)
                     Text(name, style = Type.label, color = p.subtext)
                 }
             }
