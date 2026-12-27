@@ -22,6 +22,7 @@ Main code is under `app/src/main/kotlin/dev/dyna/nullblock/`, tests mirror it un
 | `ui/components/BoardFloor.kt` | Shared board floor surfaces (`RECESSED`, `CHECKER`, `SOFT_GLOW`) |
 | `ui/stats/` | Telemetry Lab |
 | `ui/theme/Palette.kt` | The only place that names a raw colour |
+| `docs/screenshots/` | README examples from UI tests. Use synthetic runs from `app/build/screenshots/` only |
 | `scripts/laptop-build.sh` | Build and test entry point |
 | `flake.nix`, `nix/` | Waydroid desktop launcher |
 
