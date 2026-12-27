@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.SoundPool
 import android.os.Build
 import android.util.Log
+import dev.dyna.nullblock.Host
 import dev.dyna.nullblock.data.AppSettings
 import dev.dyna.nullblock.data.AudioVolume
 import dev.dyna.nullblock.data.SoundPack
@@ -36,21 +37,28 @@ val AudioVolume.gain: Float get() = when (this) {
  * Clips are synthesized once per pack into the cache and decoded by SoundPool, so playing costs
  * no DSP. Main-thread confined except for the synthesis and file writes.
  * Without an audio stack every call is a no-op.
+ *
+ * With [direct] the same clips go to a [PcmPlayer], and SoundPool and its codecs are never touched.
  */
 class SoundEngine(
     context: Context,
     private val settings: StateFlow<AppSettings>,
     private val scope: CoroutineScope,
-    private val enabled: Boolean = !isRobolectric
+    private val enabled: Boolean = !isRobolectric,
+    private val direct: Boolean = Host.isDesktop,
+    private val player: (Array<ByteArray>) -> PcmPlayer = { PcmPlayer.open(context.applicationContext, it) }
 ) {
     private val cache = context.applicationContext.cacheDir
     private val clips = IntArray(Sfx.entries.size)
     private val ready = BooleanArray(Sfx.entries.size)
     private val streams = IntArray(STREAMS)
     private var next = 0
+    /** One of these two holds the clips once they are loaded, and never both. */
     private var pool: SoundPool? = null
+    private var pcm: PcmPlayer? = null
+    private val loaded get() = pool != null || pcm != null
     private var loading: Job? = null
-    /** The pack behind [pool], or behind [loading] until there is a pool. */
+    /** The pack behind [pool] or [pcm], or behind [loading] until there is one. */
     private var pack: SoundPack? = null
     private var audible = false
 
@@ -76,8 +84,8 @@ class SoundEngine(
     private fun enable(chosen: SoundPack) {
         audible = true
         pack = chosen
-        if (pool != null) playPreview()
-        if (pool != null || loading?.isActive == true) return
+        if (loaded) playPreview()
+        if (loaded || loading?.isActive == true) return
         loading = scope.launch {
             try {
                 val files = writing.withLock {
@@ -97,7 +105,7 @@ class SoundEngine(
                         prepare(folder, chosen) { ensureActive() }
                     }
                 }
-                load(files)
+                if (direct) hold(withContext(Dispatchers.Default) { Array(files.size) { PcmPlayer.read(files[it]) } }) else load(files)
             } catch (ex: java.io.IOException) {
                 preview = null
                 Log.w("NullBlock", "Sound unavailable: cache is not writable", ex)
@@ -105,10 +113,14 @@ class SoundEngine(
         }
     }
 
+    private fun hold(clips: Array<ByteArray>) {
+        pcm = player(clips)
+        ready.fill(true)
+        playPreview()
+    }
+
     private fun load(files: List<File>) {
-        val created = SoundPool.Builder().setMaxStreams(STREAMS).setAudioAttributes(
-            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()).build()
+        val created = SoundPool.Builder().setMaxStreams(STREAMS).setAudioAttributes(attributes()).build()
         pool = created
         created.setOnLoadCompleteListener { _, id, status ->
             val i = clips.indexOf(id)
@@ -143,9 +155,10 @@ class SoundEngine(
 
     fun play(sfx: Sfx) {
         val gain = settings.value.audio.gain
-        val target = pool ?: return
         if (gain == 0f || !audible || !ready[sfx.ordinal]) return
         val priority = if (sfx == Sfx.GRID_TICK || sfx == Sfx.WORD_TICK) 0 else 1
+        pcm?.play(sfx.ordinal, gain, priority)
+        val target = pool ?: return
         val stream = target.play(clips[sfx.ordinal], gain, gain, priority, 0, 1f)
         if (stream != 0) {
             streams[next] = stream
@@ -164,6 +177,7 @@ class SoundEngine(
         audible = false
         preview = null
         stopLoading()
+        pcm?.silence()
         val target = pool ?: return
         target.autoPause()
         stopStreams(target)
@@ -173,10 +187,12 @@ class SoundEngine(
     private fun unload() {
         stopLoading()
         pack = null
-        val target = pool ?: return
-        pool = null
         ready.fill(false)
         clips.fill(0)
+        pcm?.release()
+        pcm = null
+        val target = pool ?: return
+        pool = null
         target.setOnLoadCompleteListener(null)
         stopStreams(target)
         target.release()
@@ -203,6 +219,9 @@ class SoundEngine(
         /** Renamed whenever a clip changes, so an upgrade never plays stale or missing sounds. */
         private const val ROOT = "sfx_v4"
         private val LEGACY = listOf("sfx_v1", "sfx_v2", "sfx_v3")
+
+        fun attributes(): AudioAttributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
 
         fun folder(cache: File, pack: SoundPack) = File(cache, "$ROOT/${pack.name.lowercase()}")
 

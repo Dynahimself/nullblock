@@ -246,7 +246,8 @@ fun Sheet(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = entrance.value }.background(p.scrim)
             .clickable(remember { MutableInteractionSource() }, null, onClickLabel = "Close", onClick = onDismiss))
         Column(
-            Modifier.fillMaxWidth().statusBarsPadding().padding(top = 24.dp).graphicsLayer {
+            // Wider than any phone held upright, and no wider than its lines are easy to read.
+            Modifier.widthIn(max = 620.dp).fillMaxWidth().statusBarsPadding().padding(top = 24.dp).graphicsLayer {
                 translationY = (1 - entrance.value) * 56.dp.toPx()
                 alpha = entrance.value
             }.background(p.base, RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))

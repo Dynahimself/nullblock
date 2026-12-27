@@ -68,7 +68,7 @@ fun GameScreen(session: GameSession, settings: AppSettings, onGame: (ActiveGame)
     val engine = session.engine ?: return
     val hud = session.hud
     val mode = engine.info.mode
-    Column(modifier.fillMaxSize().padding(horizontal = 14.dp).padding(top = 4.dp)) {
+    GameFrame(modifier, head = {
         GameHeader(ActiveGame.BLOCK, onGame, onSeedSheet, onNewRun)
         Segmented(playableModes, mode, session::switchMode, Modifier.fillMaxWidth().padding(top = 5.dp), height = 34.dp,
             strong = true, fitted = true) { it.label }
@@ -79,8 +79,7 @@ fun GameScreen(session: GameSession, settings: AppSettings, onGame: (ActiveGame)
             session.revision
             BlitzBar(session, FairnessSpec.blitzBankMs, engine.lastMove.timeBonusMs, hud.moves, Modifier.padding(top = 2.dp))
         }
-        // Drawn above its neighbours: a lifted piece may cross into the header or the Surge panel.
-        Playfield(session, settings, Modifier.fillMaxWidth().weight(1f).zIndex(1f).padding(top = 4.dp))
+    }, foot = {
         when {
             session.report != null && session.resultsHidden -> FinishedBar({ session.resultsHidden = false }, session::playAgain)
             mode == GameMode.FLUX -> SurgePanel(session, hud)
@@ -92,6 +91,9 @@ fun GameScreen(session: GameSession, settings: AppSettings, onGame: (ActiveGame)
             session.staleDaily != null -> StaleDailyBar(session.staleDaily?.short().orEmpty(), session::playAgain)
         }
         Spacer(Modifier.height(5.dp))
+    }, beside = (PlayfieldGeometry.TRAY + 14).dp) {
+        // Drawn above its neighbours: a lifted piece may cross into the header or the Surge panel.
+        Playfield(session, settings, Modifier.zIndex(1f).then(if (LocalStage.current.wide) Modifier else Modifier.padding(top = 4.dp)))
     }
 }
 

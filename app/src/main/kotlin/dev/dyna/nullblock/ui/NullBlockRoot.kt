@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.dyna.nullblock.AppGraph
 import dev.dyna.nullblock.NullBlockShell
@@ -104,7 +105,7 @@ fun NullBlockRoot(graph: AppGraph, initialTab: Tab = Tab.PLAY, lab: LabState = r
     NullBlockTheme(settings, tap) {
         val p = LocalPalette.current
         BackHandler(tab != Tab.PLAY) { tab = Tab.PLAY }
-        Box(Modifier.fillMaxSize().background(p.base)) {
+        StageBox(Modifier.fillMaxSize().background(p.base)) {
             val ready = when (game) {
                 ActiveGame.BLOCK -> session.engine != null
                 ActiveGame.CRYSTAL -> crystals.engine != null
@@ -113,8 +114,13 @@ fun NullBlockRoot(graph: AppGraph, initialTab: Tab = Tab.PLAY, lab: LabState = r
             if (!ready && tab == Tab.PLAY) {
                 NullBlockShell()
             } else {
-                Column(Modifier.fillMaxSize().statusBarsPadding()) {
-                    val page = Modifier.weight(1f)
+                Shell({
+                    TabBar(tab) {
+                        if (it != tab) tap()
+                        tab = it
+                    }
+                }, if (tab == Tab.PLAY) Dp.Unspecified else 780.dp) {
+                    val page = Modifier
                     val seeds = { open(OpenSheet.FAIRNESS) }
                     val fresh = { open(OpenSheet.NEW_RUN) }
                     when (tab) {
@@ -155,10 +161,6 @@ fun NullBlockRoot(graph: AppGraph, initialTab: Tab = Tab.PLAY, lab: LabState = r
                             wordLab.openRun = null
                             graph.resetAll { ok -> if (ok) tell("All stats deleted") }
                         }, page)
-                    }
-                    TabBar(tab) {
-                        if (it != tab) tap()
-                        tab = it
                     }
                 }
             }
@@ -283,18 +285,25 @@ private fun resultsDelay(report: Any, hidden: Boolean, playingMs: () -> Int): In
     }
 }
 
+/** Along the bottom of a phone, down the left edge of a wide window. */
 @Composable
 private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit) {
     val p = LocalPalette.current
-    Row(Modifier.fillMaxWidth().background(p.card).navigationBarsPadding().height(56.dp).selectableGroup()) {
-        for (tab in Tab.entries) {
-            val on = tab == selected
-            Column(Modifier.weight(1f).fillMaxHeight().selectable(on, role = Role.Tab) { onSelect(tab) },
-                Arrangement.spacedBy(4.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
-                GlyphIcon(tab.glyph, if (on) p.accent else p.subtext, side = 20.dp)
-                Text(tab.name, style = Type.tiny, color = if (on) p.text else p.subtext)
-            }
-        }
+    if (LocalStage.current.wide) Column(Modifier.width(64.dp).fillMaxHeight().background(p.card).selectableGroup(),
+        Arrangement.spacedBy(6.dp, Alignment.CenterVertically)) {
+        for (tab in Tab.entries) TabKey(tab, tab == selected, onSelect, Modifier.fillMaxWidth().height(72.dp))
+    } else Row(Modifier.fillMaxWidth().background(p.card).navigationBarsPadding().height(56.dp).selectableGroup()) {
+        for (tab in Tab.entries) TabKey(tab, tab == selected, onSelect, Modifier.weight(1f).fillMaxHeight())
+    }
+}
+
+@Composable
+private fun TabKey(tab: Tab, on: Boolean, onSelect: (Tab) -> Unit, modifier: Modifier) {
+    val p = LocalPalette.current
+    Column(modifier.selectable(on, role = Role.Tab) { onSelect(tab) },
+        Arrangement.spacedBy(4.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+        GlyphIcon(tab.glyph, if (on) p.accent else p.subtext, side = 20.dp)
+        Text(tab.name, style = Type.tiny, color = if (on) p.text else p.subtext)
     }
 }
 

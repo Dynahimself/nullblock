@@ -95,7 +95,7 @@ internal class WordField(val g: WordGeometry, private val left: Float, private v
 
 internal fun Phone.letters(size: Int): WordField {
     val b = bounds("Letter board")
-    return WordField(WordGeometry(size, b.width, b.height, 3f), b.left, b.top)
+    return WordField(WordGeometry(size, b.width, b.height, scale), b.left, b.top)
 }
 
 /** Presses the first cell of [path], follows it in steps of half a cell and stops on the last without lifting. */

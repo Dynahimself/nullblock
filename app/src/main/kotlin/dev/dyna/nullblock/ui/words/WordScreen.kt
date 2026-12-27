@@ -52,7 +52,8 @@ fun WordScreen(session: WordSession, settings: AppSettings, onGame: (ActiveGame)
     val mode = engine.info.mode
     val over = session.report != null
     val beating = session.report?.newBest == true || hud.words > 0 && hud.score > session.priorBest
-    Column(modifier.fillMaxSize().padding(horizontal = 14.dp).padding(top = 4.dp)) {
+    val wide = LocalStage.current.wide
+    GameFrame(modifier, head = {
         GameHeader(ActiveGame.WORDS, onGame, onSeedSheet, onNewRun)
         Segmented(WordMode.entries, mode, session::switchMode, Modifier.fillMaxWidth().padding(top = 5.dp), height = 34.dp,
             strong = true, fitted = true) { it.label }
@@ -76,7 +77,9 @@ fun WordScreen(session: WordSession, settings: AppSettings, onGame: (ActiveGame)
             session.revision
             BlitzBar(session, mode.clockMs, engine.lastFind.timeBonusMs, hud.words, Modifier.padding(top = 2.dp), badge = "1.5×")
         }
-        Table(session, onNewRun, Modifier.fillMaxWidth().weight(1f))
+        // Beside the board there is room for every word at once.
+        if (wide) Bank(session, Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp).weight(1f, fill = false))
+    }, foot = {
         when {
             over && session.resultsHidden -> FinishedBar({ session.resultsHidden = false }, session::playAgain)
             mode == WordMode.CIPHER -> SurgePanel(session, hud)
@@ -85,33 +88,39 @@ fun WordScreen(session: WordSession, settings: AppSettings, onGame: (ActiveGame)
             session.staleDaily != null -> StaleDailyBar(session.staleDaily?.short().orEmpty(), session::playAgain)
         }
         Spacer(Modifier.height(5.dp))
-    }
+    }) { Table(session, onNewRun, bank = !wide) }
+}
+
+@Composable
+private fun Bank(session: WordSession, modifier: Modifier) {
+    if (session.engine?.info?.mode == WordMode.CIPHER) ClueBank(session, modifier) else WordBank(session, modifier)
 }
 
 /**
- * The slot over the board, the board and the bank under it. The board takes the full width
+ * The slot over the board, the board and, if it is here, the [bank] under it. The board takes the full width
  * unless that would push the bank off a short screen.
  */
 @Composable
-private fun Table(session: WordSession, onCategory: () -> Unit, modifier: Modifier) {
+private fun Table(session: WordSession, onCategory: () -> Unit, bank: Boolean) {
     val mode = session.engine?.info?.mode ?: return
     // Shared by the board and the slot over it, and read by neither outside drawing.
     val touch = remember(session) { WordTouch() }
-    BoxWithConstraints(modifier) {
+    BoxWithConstraints {
         val rows = (mode.wordCount + COLUMNS - 1) / COLUMNS
         // Three clues and most of a fourth, which is what says there are more to scroll to.
-        val bank = if (mode == WordMode.CIPHER) CLUE * 3.6f + CLUE_PAD else ROW * rows + BANK_PAD * 2
-        val fits = minOf(maxWidth, (maxHeight - SLOT - GAP * 3 - bank).coerceAtLeast(240.dp))
+        val under = if (!bank) 0.dp else GAP + if (mode == WordMode.CIPHER) CLUE * 3.6f + CLUE_PAD else ROW * rows + BANK_PAD * 2
+        val fits = minOf(maxWidth, (maxHeight - SLOT - GAP * 2 - under).coerceAtLeast(240.dp))
         // A finished board stays the size it was played at. The bar that replaces the one below takes from the bank.
-        val played = remember(session.engine, maxWidth) { floatArrayOf(fits.value) }
+        val played = remember(session.engine, maxWidth, bank) { floatArrayOf(fits.value) }
         if (session.report == null) played[0] = fits.value
         val side = played[0].dp
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Slot(session, touch, onCategory, Modifier.fillMaxWidth().padding(vertical = GAP).height(SLOT))
             WordPlayfield(session, touch, Modifier.size(side))
-            Spacer(Modifier.height(GAP))
-            val rest = Modifier.fillMaxWidth().weight(1f, fill = false)
-            if (mode == WordMode.CIPHER) ClueBank(session, rest) else WordBank(session, rest)
+            if (bank) {
+                Spacer(Modifier.height(GAP))
+                Bank(session, Modifier.fillMaxWidth().weight(1f, fill = false))
+            }
         }
     }
 }

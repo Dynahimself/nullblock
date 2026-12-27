@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -20,6 +21,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -116,15 +118,31 @@ internal class CountingFrameClock : MonotonicFrameClock {
 }
 
 /** A 1080 by 2400 phone with a 28 dp status bar and a 16 dp gesture bar unless told otherwise, driven like a user would. */
-internal class Phone(private val activity: MainActivity, statusDp: Int = 28, navDp: Int = 16, content: @Composable () -> Unit) {
+internal class Phone(private val activity: MainActivity, statusDp: Int = 28, navDp: Int = 16, width: Int = 1080, height: Int = 2400,
+    content: @Composable () -> Unit) {
     val view = ComposeView(activity)
     val frames = CountingFrameClock()
+    private val density = activity.resources.displayMetrics.density
     /** In pixels. A longer screen shows a page that scrolls on a real one in a single picture. */
-    var height = 2400
+    var height = height
         set(value) {
             field = value
             idle(100)
         }
+    var width = width
+        private set
+    /** Presses, drags and releases come from a mouse and not from a finger. */
+    var mouse = false
+
+    /** What dragging the edge of a window does. */
+    fun resize(width: Int, height: Int) {
+        this.width = width
+        this.height = height
+    }
+
+    /** Pixels to a dp as the interface is drawn, which is more than the screen's own on a large one. */
+    val scale get() = density * Stage.of(width / density, height / density).zoom
+    val wide get() = Stage.of(width / density, height / density).wide
     private val scope = CoroutineScope(Dispatchers.Main + frames + Job())
     private val recomposer = Recomposer(scope.coroutineContext)
 
@@ -136,8 +154,8 @@ internal class Phone(private val activity: MainActivity, statusDp: Int = 28, nav
         view.setParentCompositionContext(recomposer)
         // Every platform dispatch passes through here, so the tree always sees the same bars.
         val bars = WindowInsetsCompat.Builder()
-            .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, statusDp * 3, 0, 0))
-            .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 0, navDp * 3)).build()
+            .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, (statusDp * density).toInt(), 0, 0))
+            .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 0, (navDp * density).toInt())).build()
         ViewCompat.setOnApplyWindowInsetsListener(view) { _, _ -> bars }
         activity.setContentView(view)
         view.setContent(content)
@@ -167,8 +185,8 @@ internal class Phone(private val activity: MainActivity, statusDp: Int = 28, nav
 
     private fun measure() {
         fun exact(size: Int) = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY)
-        view.measure(exact(1080), exact(height))
-        view.layout(0, 0, 1080, height)
+        view.measure(exact(width), exact(height))
+        view.layout(0, 0, width, height)
         // Nodes below the root are otherwise measured only by the next draw.
         root().measureAndLayoutForTest()
     }
@@ -203,6 +221,16 @@ internal class Phone(private val activity: MainActivity, statusDp: Int = 28, nav
     fun bounds(text: String, exact: Boolean = false): Rect =
         nodes().first { n -> n.says().any { if (exact) it == text else it.contains(text) } }.boundsInRoot
 
+    /** Every label that got less room than its words need. Compose's own overflow flags compare with the room offered, not with the room given. */
+    fun cut(): List<String> = root().semanticsOwner.getAllSemanticsNodes(mergingEnabled = false).mapNotNull { n ->
+        val layouts = mutableListOf<TextLayoutResult>()
+        n.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
+        layouts.firstOrNull { t ->
+            t.multiParagraph.didExceedMaxLines || t.multiParagraph.height > t.size.height + 1 ||
+                (0 until t.lineCount).any { t.getLineRight(it) - t.getLineLeft(it) > t.size.width + 1 }
+        }?.layoutInput?.text?.text
+    }
+
     fun selected(text: String) = nodes().any { n -> n.says().any { it == text } && n.config.getOrNull(SemanticsProperties.Selected) == true }
 
     fun enabled(text: String) = nodes().any { n ->
@@ -228,7 +256,14 @@ internal class Phone(private val activity: MainActivity, statusDp: Int = 28, nav
     fun touch(action: Int, x: Float, y: Float) {
         val now = SystemClock.uptimeMillis()
         if (action == MotionEvent.ACTION_DOWN) downAt = now
-        val event = MotionEvent.obtain(downAt, now, action, x, y, 0)
+        val event = if (!mouse) MotionEvent.obtain(downAt, now, action, x, y, 0) else MotionEvent.obtain(downAt, now, action, 1,
+            arrayOf(MotionEvent.PointerProperties().apply { toolType = MotionEvent.TOOL_TYPE_MOUSE }),
+            arrayOf(MotionEvent.PointerCoords().apply {
+                this.x = x
+                this.y = y
+                pressure = 1f
+                size = 1f
+            }), 0, if (action == MotionEvent.ACTION_UP) 0 else MotionEvent.BUTTON_PRIMARY, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0)
         // Compose answers false to cancels and to moves that go nowhere, so only presses are checked.
         val handled = view.dispatchTouchEvent(event)
         check(handled || action != MotionEvent.ACTION_DOWN) { "Nothing took the press at $x, $y" }
@@ -245,7 +280,7 @@ internal class Phone(private val activity: MainActivity, statusDp: Int = 28, nav
 
     fun render(): Bitmap {
         idle(16)
-        return Bitmap.createBitmap(1080, height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
+        return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
     }
 
     fun png(name: String): File {
@@ -257,20 +292,22 @@ internal class Phone(private val activity: MainActivity, statusDp: Int = 28, nav
 }
 
 /** Playfield geometry as laid out on the test phone, in root pixels. */
-internal class Field(val g: PlayfieldGeometry, private val left: Float, private val top: Float, private val lift: ThumbLift) {
+internal class Field(val g: PlayfieldGeometry, private val left: Float, private val top: Float, private val lift: Float) {
     fun slotX(slot: Int) = left + g.slotCenterX(slot)
-    val slotY get() = top + g.slotCenterY
+    fun slotY(slot: Int) = top + g.slotCenterY(slot)
+    /** All three slots of a tray under the board share it. */
+    val slotY get() = slotY(0)
     val trayBottom get() = top + g.trayTop + g.trayHeight
     /** Finger position that puts the piece exactly on [anchor], for a piece picked up at [grabY] or lower than its slot's centre. */
     fun fingerX(def: PieceDef, anchor: Int) = left + g.boardLeft + (anchor % 8 + def.width / 2f) * g.cell
-    fun fingerY(def: PieceDef, anchor: Int, grabY: Float = slotY): Float {
+    fun fingerY(def: PieceDef, anchor: Int, grabY: Float = slotY, slot: Int = 0): Float {
         // The lift depends on the finger, so the finger is searched for. A higher finger is always a higher piece.
         val wanted = g.boardTop + (anchor / 8 + def.height) * g.cell
-        var low = wanted
-        var high = wanted + lift.dp * 3
+        var low = wanted - def.height * g.cell
+        var high = wanted + lift.coerceAtLeast(0f)
         repeat(40) {
             val mid = (low + high) / 2
-            if (g.bottomOf(mid, lift.dp * 3, grabY - top) < wanted) low = mid else high = mid
+            if (g.bottomOf(def, fingerX(def, anchor) - left, mid, lift, g.slotCenterX(slot), grabY - top) < wanted) low = mid else high = mid
         }
         return top + (low + high) / 2
     }
@@ -278,12 +315,14 @@ internal class Field(val g: PlayfieldGeometry, private val left: Float, private 
 
 internal fun Phone.field(layout: TrayLayout = TrayLayout.STANDARD, lift: ThumbLift = ThumbLift.MEDIUM): Field {
     val b = bounds("Board, ")
-    return Field(PlayfieldGeometry(b.width, b.height, 3f, layout), b.left, b.top, lift)
+    return Field(PlayfieldGeometry(b.width, b.height, scale, layout, wide), b.left, b.top,
+        if (mouse) PlayfieldGeometry.CURSOR else lift.dp * scale)
 }
 
-internal fun onPhone(content: @Composable () -> Unit, statusDp: Int = 28, navDp: Int = 16, block: Phone.() -> Unit) {
+internal fun onPhone(content: @Composable () -> Unit, statusDp: Int = 28, navDp: Int = 16, width: Int = 1080, height: Int = 2400,
+    block: Phone.() -> Unit) {
     Robolectric.buildActivity(MainActivity::class.java).setup().use {
-        val phone = Phone(it.get(), statusDp, navDp, content)
+        val phone = Phone(it.get(), statusDp, navDp, width, height, content)
         try {
             phone.block()
         } finally {

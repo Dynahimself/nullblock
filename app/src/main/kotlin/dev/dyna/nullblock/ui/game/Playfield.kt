@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
@@ -35,6 +36,7 @@ import dev.dyna.nullblock.data.AppSettings
 import dev.dyna.nullblock.data.GhostPreview
 import dev.dyna.nullblock.engine.*
 import dev.dyna.nullblock.flux.Axis
+import dev.dyna.nullblock.ui.LocalStage
 import dev.dyna.nullblock.ui.components.BoardFloor
 import dev.dyna.nullblock.ui.components.rememberBoardFloor
 import dev.dyna.nullblock.ui.pieceLabel
@@ -60,8 +62,9 @@ fun Playfield(session: GameSession, settings: AppSettings, modifier: Modifier = 
     BoxWithConstraints(modifier.semantics { contentDescription = describe(session) }) {
         val width = constraints.maxWidth.toFloat()
         val height = constraints.maxHeight.toFloat()
-        val geometry = remember(width, height, density, settings.trayLayout) {
-            PlayfieldGeometry(width, height, density, settings.trayLayout)
+        val beside = LocalStage.current.wide
+        val geometry = remember(width, height, density, settings.trayLayout, beside) {
+            PlayfieldGeometry(width, height, density, settings.trayLayout, beside)
         }
         val art = rememberBlockArt(geometry.cell)
         val inks = remember(geometry) { FxInk(geometry.cell) }
@@ -185,7 +188,7 @@ private fun Modifier.playfieldInput(session: GameSession, drag: DragController, 
                 if (piece != null && game != null) {
                     down.consume()
                     motion?.cancel()
-                    drag.begin(slot, piece, game.board.findAllValidPlacements(piece.def), at.x, at.y)
+                    drag.begin(slot, piece, game.board.findAllValidPlacements(piece.def), at.x, at.y, down.type == PointerType.Mouse)
                     motion = animate(0f, 1f)
                     var placed = false
                     try {
@@ -253,13 +256,14 @@ private fun DrawScope.tray(game: GameEngine, session: GameSession, airborne: Int
     val pop = if (dealt != 0 && session.fx.clockMs >= 0f) (session.fx.clockMs / 210f).coerceIn(0f, 1f) else 1f
     for (slot in 0..2) {
         val left = g.slotLeft(slot)
-        val plate = Size(g.slotWidth, g.trayHeight)
+        val top = g.slotTop(slot)
+        val plate = Size(g.slotWidth, g.slotHeight)
         val corner = CornerRadius(12 * density)
         val turnable = rotating && session.rotatable(slot)
-        drawRoundRect(p.card, Offset(left, g.trayTop), plate, corner)
+        drawRoundRect(p.card, Offset(left, top), plate, corner)
         if (turnable) {
-            drawRoundRect(p.accent, Offset(left, g.trayTop), plate, corner, alpha = .13f)
-            drawRoundRect(p.accent, Offset(left, g.trayTop), plate, corner, strokes.highlight)
+            drawRoundRect(p.accent, Offset(left, top), plate, corner, alpha = .13f)
+            drawRoundRect(p.accent, Offset(left, top), plate, corner, strokes.highlight)
         }
         val piece = game.piece(slot) ?: continue
         if (slot == airborne) continue
@@ -276,7 +280,7 @@ private fun DrawScope.tray(game: GameEngine, session: GameSession, airborne: Int
         } * grown
         with(art) {
             drawPiece(piece, g.slotCenterX(slot) - piece.def.width * art.cell * s / 2,
-                g.slotCenterY - piece.def.height * art.cell * s / 2, s, alpha)
+                g.slotCenterY(slot) - piece.def.height * art.cell * s / 2, s, alpha)
         }
     }
 }
@@ -339,9 +343,9 @@ internal fun DrawScope.floating(drag: DragController, piece: TrayPiece, lifted: 
     val w = piece.def.width * art.cell
     val h = piece.def.height * art.cell
     val homeX = g.slotCenterX(drag.slot)
-    val homeY = g.slotCenterY
+    val homeY = g.slotCenterY(drag.slot)
     val centerX = homeX + (drag.x - homeX) * t
-    val centerY = homeY + (g.bottomOf(drag.y, lifted, drag.grabY) - h / 2 - homeY) * t
+    val centerY = homeY + (drag.bottom(piece.def, g, lifted) - h / 2 - homeY) * t
     val left = centerX - w * scale / 2
     val top = centerY - h * scale / 2
     // A flat contact shadow is enough to read as height, and costs one rect per cell.
@@ -378,9 +382,12 @@ private fun GhostCallout(session: GameSession, drag: DragController, g: Playfiel
             val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
             layout(placeable.width, placeable.height) {
                 // Placement reads the pointer, so following the finger never recomposes.
-                val top = g.bottomOf(drag.y, lifted, drag.grabY) - piece.def.height * g.cell - gap - placeable.height
+                val bottom = drag.bottom(piece.def, g, lifted)
+                val over = bottom - piece.def.height * g.cell - gap - placeable.height
                 val x = (drag.x - placeable.width / 2f).coerceIn(g.wellLeft, g.wellLeft + g.well - placeable.width)
-                placeable.place(IntOffset(x.roundToInt(), top.coerceAtLeast(g.wellTop - placeable.height - gap).roundToInt()))
+                // A board as tall as the window has nothing over it, so there the words go under the piece.
+                val y = if (!g.beside) over.coerceAtLeast(g.wellTop - placeable.height - gap) else if (over < 0) bottom + gap else over
+                placeable.place(IntOffset(x.roundToInt(), y.roundToInt()))
             }
         }.background(p.crust, RoundedCornerShape(9.dp)).border(1.dp, p.hairline, RoundedCornerShape(9.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically

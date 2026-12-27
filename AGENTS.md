@@ -15,8 +15,9 @@ Main code is under `app/src/main/kotlin/dev/dyna/nullblock/`, tests mirror it un
 | `words/` | Word search rules, dictionary (`WordBank.kt`), grid weaver |
 | `telemetry/` | Record types and mode filters |
 | `data/` | SQLite (`NullBlockDatabase.kt`), writers, repositories, queries, export, settings |
-| `audio/` | `GameFeedback.kt` is the one seam to sound and haptics. `Synth.kt` generates every clip |
+| `audio/` | `GameFeedback.kt` is the one seam to sound and haptics. `Synth.kt` generates every clip. On Waydroid and x86, `PcmPlayer.kt` uses static AudioTracks to avoid native MediaCodec crashes. `SessionGain.kt` adjusts only a private Waydroid audio session |
 | `ui/NullBlockRoot.kt`, `NullBlockApp.kt` | Navigation, and the app-wide singletons |
+| `Host.kt`, `ui/Stage.kt` | Runtime detection and adaptive layout. Wide windows use a side rail and full-height board. Check `ui/LandscapeTest.kt` for input, resize, long-play and label tests |
 | `ui/LiveSession.kt` | Shared clock and run lifecycle behind all three `*Session.kt` files |
 | `ui/game/`, `ui/crystal/`, `ui/words/` | One folder per game: screen, canvas, FX, session, sheets. `ui/game/Juice.kt` holds HUD & Block juice timing; `ui/crystal/IdleHint.kt` is the one-shot 0-Hz idle hint shared by Crystal & Words (skipped in CIPHER). Gem outlines/pixels are in `GemShapes.kt`, facets in `GemFacets.kt`, finishes in `CrystalArt.kt`; letter tiles in `LetterTiles.kt` |
 | `ui/components/BoardFloor.kt` | Shared board floor surfaces (`RECESSED`, `CHECKER`, `SOFT_GLOW`) |
@@ -27,6 +28,8 @@ Main code is under `app/src/main/kotlin/dev/dyna/nullblock/`, tests mirror it un
 | `flake.nix`, `nix/` | Waydroid desktop launcher |
 
 Tests to copy from: `ui/Harness.kt`, `ui/CrystalHarness.kt` and `ui/WordHarness.kt` drive the UI (`DrawMeter` in `CrystalPlayfieldTest.kt` measures draw allocs). `crystal/Reference.kt` and `words/WordReference.kt` are independent rule oracles. Traps: time FX screenshots by `fx.clockMs` (not elapsed wall time); set light themes before opening the test phone so status-bar insets stay intact; test results-card visibility by pixels since it composes immediately and fades in.
+
+The UI test harness supports window width, `resize()`, mouse input, scale and `cut()` for clipped labels. Pause the sound looper before testing queued events in Robolectric.
 
 ## Build and test
 
@@ -46,6 +49,8 @@ scripts/laptop-build.sh -PcomposeCompilerReports=true testDebugUnitTest --rerun 
 
 ## Hard rules
 
+- On Waydroid bypass SoundPool and MediaCodec. Attach LoudnessEnhancer only to a positive private session ID. Session 0 targets the entire mix.
+- Keep `nosensor` and the activity configuration handling in the manifest. Run landscape resize tests after any change to them.
 - **Zero idle work.** A still board, a covered board and a paused app draw no frames. No infinite transitions. Only the game on screen runs its clock.
 - **Zero steady-state allocation** in the engines, and none from drawing. Ranges, iterators and lambdas in hot paths count.
 - Every composable stays skippable.
@@ -64,7 +69,10 @@ Each has been fixed once. If one fails again, check these causes first.
 | `CrystalEngineTest.ordinarySwapsDoNotAllocate` | JIT warm-up: too few rounds before measuring |
 | `WordEngineTest.swipesDoNotAllocate` | Failed on real allocations in `WordGrid.kt`, so look for a new one before blaming the JIT |
 | `SessionTest.surgeAbilitiesSpendChargeAndSurviveARestart` | Random seed dealt an armor tile. Use fixed seeds in tests |
+| `CrystalSessionTest.aRunResumedShortOfTheBestCanStillBeatIt` | A random opening could exceed the previous record on swap one. Keep the replay fixture deterministic |
 | `idleFrames()` on the Telemetry tab | Query still loading. `await(...)` the page text first |
+
+Older Waydroid images can size the physical Android display from the first tiled window. Compare `waydroid prop get waydroid.display_width` and `waydroid.display_height` with the fullscreen monitor. A logical `wm size` override cannot enlarge the physical surface. Persistent display changes affect every app.
 
 ## Releasing
 

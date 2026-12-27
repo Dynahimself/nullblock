@@ -462,6 +462,9 @@ class CrystalSessionTest : GraphTest() {
         val old = g.past(4)
         s.switchMode(CrystalMode.ZEN)
         g.settle()
+        // On a random board the first swap alone may beat it.
+        s.startRun(CrystalRunInfo(CrystalMode.ZEN, seedOf(78)))
+        g.settle()
         s.step()
         assertTrue("${s.hud.score} of $old", s.hud.score <= old)
         s.reopen(g)

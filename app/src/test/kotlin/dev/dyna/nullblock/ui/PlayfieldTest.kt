@@ -509,7 +509,7 @@ class PlayfieldTest : GraphTest() {
             for (def in PieceCatalog.dealt) {
                 assertTrue("$where ${def.id}", def.width * g.trayCell(def) <= g.slotWidth && def.height * g.trayCell(def) <= g.trayHeight)
             }
-            for (slot in 0..2) assertEquals(where, slot, g.slotAt(g.slotCenterX(slot), g.slotCenterY))
+            for (slot in 0..2) assertEquals(where, slot, g.slotAt(g.slotCenterX(slot), g.slotCenterY(slot)))
             assertEquals(where, 63, g.cellAt(g.boardLeft + g.board - 1, g.boardTop + g.board - 1))
             assertEquals(where, -1, g.cellAt(g.boardLeft - 9, g.boardTop))
         }
@@ -618,7 +618,7 @@ class PlayfieldTest : GraphTest() {
             val g = PlayfieldGeometry(w, h, 3f, layout)
             val art = BlockArt(AppTheme.CATPPUCCIN_MOCHA.palette, BlockStyle.MINIMAL_FLAT, g.cell)
             val lift = lifted.dp * 3
-            for (grabY in listOf(g.trayTop - 10, g.trayTop + 20, g.slotCenterY, g.trayTop + g.trayHeight)) {
+            for (grabY in listOf(g.trayTop - 10, g.trayTop + 20, g.slotCenterY(1), g.trayTop + g.trayHeight)) {
                 val where = "$layout $w x $h $lifted from $grabY"
                 val drag = DragController()
                 drag.begin(1, piece, valid, g.slotCenterX(1) - 60, grabY)
@@ -631,17 +631,17 @@ class PlayfieldTest : GraphTest() {
                 while (last > g.boardTop + 2 * g.cell - 6) {
                     // Sideways far enough to arm from the start.
                     drag.move(x, y, g, lift, 18f)
-                    val bottom = g.bottomOf(y, lift, grabY)
+                    val bottom = g.bottomOf(piece.def, x, y, lift, g.slotCenterX(1) - 60, grabY)
                     assertTrue("$where: the piece slipped back at $y", bottom < last)
                     assertTrue("$where: the piece jumped at $y", last == Float.MAX_VALUE || last - bottom <= 3 * 3.5f)
                     last = bottom
-                    if (y >= maxOf(minOf(grabY, g.slotCenterY), g.trayTop)) assertEquals("$where: caught at $y", -1, drag.anchor)
+                    if (y >= maxOf(minOf(grabY, g.slotCenterY(1)), g.trayTop)) assertEquals("$where: caught at $y", -1, drag.anchor)
                     if (drag.anchor >= 0) {
                         rows += drag.anchor / 8
                         if (drag.anchor / 8 == 6) bottomRow++
                         val at = drawnAt(drag, piece, lift, art, g)
                         assertEquals(where, g.boardLeft + drag.anchor % 8 * g.cell, at.x, .6f)
-                        assertEquals(where, g.rowOf(piece.def, y, lift, grabY), (at.y - g.boardTop) / g.cell, .01f)
+                        assertEquals(where, g.rowOf(piece.def, bottom), (at.y - g.boardTop) / g.cell, .01f)
                         assertTrue("$where: ghost and piece are apart at $y",
                             kotlin.math.abs((at.y - g.boardTop) / g.cell - drag.anchor / 8) <= SnapResolver.REACH + SnapResolver.HYSTERESIS)
                     }
@@ -649,7 +649,7 @@ class PlayfieldTest : GraphTest() {
                     y -= 3
                 }
                 assertEquals("$where: every row in one pull", (0..6).toSet(), rows)
-                if (w == 996f && grabY >= g.slotCenterY) narrowest = minOf(narrowest, bottomRow.toFloat())
+                if (w == 996f && grabY >= g.slotCenterY(1)) narrowest = minOf(narrowest, bottomRow.toFloat())
             }
         }
         println("AUDIT the bottom row is at least $narrowest dp of finger travel tall")

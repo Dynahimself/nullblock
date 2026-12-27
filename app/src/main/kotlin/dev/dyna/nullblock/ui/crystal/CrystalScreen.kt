@@ -46,7 +46,8 @@ fun CrystalScreen(session: CrystalSession, settings: AppSettings, onGame: (Activ
     val mode = engine.info.mode
     val over = session.report != null
     val beating = session.report?.newBest == true || hud.moves > 0 && hud.score > session.priorBest
-    Column(modifier.fillMaxSize().padding(horizontal = 14.dp).padding(top = 4.dp)) {
+    val stage = LocalStage.current
+    GameFrame(modifier, head = {
         GameHeader(ActiveGame.CRYSTAL, onGame, onSeedSheet, onNewRun)
         Segmented(CrystalMode.entries, mode, session::switchMode, Modifier.fillMaxWidth().padding(top = 5.dp), height = 34.dp,
             strong = true, fitted = true) { it.label }
@@ -71,10 +72,10 @@ fun CrystalScreen(session: CrystalSession, settings: AppSettings, onGame: (Activ
             session.revision
             BlitzBar(session, mode.clockMs, engine.lastMove.timeBonusMs, hud.moves, Modifier.padding(top = 2.dp), badge = "1.5×")
         }
-        CrystalPlayfield(session, Modifier.fillMaxWidth().weight(1f).padding(top = 4.dp))
-        // Tall phones have room to spare under a square board, so it keeps the run's trophies.
+    }, foot = {
+        // Tall phones have room to spare under a square board, and a wide window beside it. It keeps the run's trophies.
         val screen = LocalConfiguration.current
-        if (mode != CrystalMode.ARCANE && screen.screenHeightDp - screen.screenWidthDp >= 400) Shelf(hud)
+        if (stage.wide || mode != CrystalMode.ARCANE && (screen.screenHeightDp - screen.screenWidthDp) / stage.zoom >= 400) Shelf(hud)
         when {
             over && session.resultsHidden -> FinishedBar({ session.resultsHidden = false }, session::playAgain)
             mode == CrystalMode.ARCANE -> ArcanePanel(session, hud)
@@ -82,7 +83,7 @@ fun CrystalScreen(session: CrystalSession, settings: AppSettings, onGame: (Activ
             session.staleDaily != null -> StaleDailyBar(session.staleDaily?.short().orEmpty(), session::playAgain)
         }
         Spacer(Modifier.height(5.dp))
-    }
+    }) { CrystalPlayfield(session, if (stage.wide) Modifier else Modifier.padding(top = 4.dp)) }
 }
 
 /** How far a badge jumps, by [JuiceLevel]. */

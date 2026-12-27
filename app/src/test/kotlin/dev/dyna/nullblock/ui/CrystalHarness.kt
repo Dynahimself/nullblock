@@ -90,5 +90,5 @@ internal class CrystalField(val g: CrystalGeometry, private val left: Float, pri
 
 internal fun Phone.crystals(): CrystalField {
     val b = bounds("Crystal board")
-    return CrystalField(CrystalGeometry(b.width, b.height, 3f), b.left, b.top)
+    return CrystalField(CrystalGeometry(b.width, b.height, scale), b.left, b.top)
 }
