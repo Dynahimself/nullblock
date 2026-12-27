@@ -1,6 +1,8 @@
 # NullBlock
 
 **Three offline puzzle games for Android, with a built-in lab for studying how you play.** Place blocks, set off gem cascades or hunt for words across 15 modes. After a run, see where the board filled up, which swaps could have made a special, or which direction takes you longest to read.
+Mobile games are all a shit, rigged slop filled with ads and made to milk you dry.
+But small phone games are cool when bored. This one just exists so you can play while knowing the game is made to be a good and fair.
 
 [Download the latest APK](https://github.com/Dynahimself/nullblock/releases/latest) · [Games](#games) · [Telemetry](#telemetry) · [Customization](#customization) · [Install](#install) · [Build](#build)
 
