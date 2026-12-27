@@ -33,6 +33,12 @@ val LocalCrystalStyle = staticCompositionLocalOf { AppSettings().crystalStyle }
 val LocalGemShapes = staticCompositionLocalOf { AppSettings().gemShapes }
 val LocalWordTiles = staticCompositionLocalOf { AppSettings().wordTiles }
 val LocalBoardSurface = staticCompositionLocalOf { AppSettings().boardSurface }
+val LocalJuiceLevel = staticCompositionLocalOf { AppSettings().juice }
+/**
+ * What a control says when it is tapped, called before it acts. Silent unless the app gives it a voice,
+ * and the app alone knows when to keep quiet.
+ */
+val LocalTap = staticCompositionLocalOf<() -> Unit> { { } }
 internal val LocalGlyphArt = staticCompositionLocalOf<LruCache<Float, BlockArt>?> { null }
 internal val LocalCrystalGlyphs = staticCompositionLocalOf<LruCache<Float, CrystalArt>?> { null }
 
@@ -66,7 +72,7 @@ object Type {
 }
 
 @Composable
-fun NullBlockTheme(settings: AppSettings, content: @Composable () -> Unit) {
+fun NullBlockTheme(settings: AppSettings, onTap: () -> Unit = LocalTap.current, content: @Composable () -> Unit) {
     val p = settings.theme.palette
     val scheme = remember(p) {
         (if (p.isLight) lightColorScheme() else darkColorScheme()).copy(
@@ -111,6 +117,8 @@ fun NullBlockTheme(settings: AppSettings, content: @Composable () -> Unit) {
             LocalCrystalGlyphs provides gems,
             LocalWordTiles provides settings.wordTiles,
             LocalBoardSurface provides settings.boardSurface,
+            LocalJuiceLevel provides settings.juice,
+            LocalTap provides onTap,
             LocalTextStyle provides Type.body.copy(color = p.text),
             LocalTextSelectionColors provides TextSelectionColors(p.accent, p.accent.copy(alpha = .35f)),
             content = content

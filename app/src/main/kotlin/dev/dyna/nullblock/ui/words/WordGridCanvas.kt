@@ -57,6 +57,7 @@ fun WordPlayfield(session: WordSession, touch: WordTouch, modifier: Modifier = M
         DisposableEffect(session.active, session.engine, session.report == null) { onDispose { touch.clear() } }
         val trigger = fx.trigger
         LaunchedEffect(fx, trigger) { fx.run(trigger) }
+        LaunchedEffect(touch) { touch.animate() }
 
         val layer = Modifier.fillMaxSize().graphicsLayer()
         Box(Modifier.fillMaxSize().wordInput(session, touch) { currentGeometry }) {
@@ -79,8 +80,11 @@ fun WordPlayfield(session: WordSession, touch: WordTouch, modifier: Modifier = M
                 Canvas(layer) {
                     session.revision
                     val dealing = fx.dealMs
+                    val closing = fx.pillMs
                     session.engine?.let {
                         if (dealing >= 0f) dealLetters(fx, dealing, it.puzzle.grid, art, geometry)
+                        else if (closing >= 0f && fx.juice.hop > 0f && it.puzzle.grid.size == geometry.size)
+                            hoppingLetters(fx, closing, it.puzzle.grid, art, geometry)
                         else letters(it.puzzle.grid, art, geometry)
                     }
                 }
@@ -93,6 +97,7 @@ fun WordPlayfield(session: WordSession, touch: WordTouch, modifier: Modifier = M
             }
             BoardCallout(fx.callout?.takeIf { it.row != WordFxController.SLOT }, { fx.clockMs }, geometry.wellLeft + geometry.well / 2, geometry.boardTop, geometry.board,
                 geometry.cell)
+            BoardCallout(fx.cheer, { fx.clockMs }, geometry.wellLeft + geometry.well / 2, geometry.boardTop, geometry.board, geometry.cell)
         }
     }
 }
@@ -115,8 +120,9 @@ private fun Modifier.wordInput(session: WordSession, touch: WordTouch, geometry:
             val cell = geometry().cellAt(down.position.x, down.position.y)
             if (cell < 0 || !session.canPlay) return@awaitEachGesture
             down.consume()
+            session.pressed()
             session.fx.land()
-            touch.press(cell, geometry().size)
+            touch.press(cell, geometry().size, session.juice)
             session.traced()
             try {
                 while (true) {
@@ -134,6 +140,7 @@ private fun Modifier.wordInput(session: WordSession, touch: WordTouch, geometry:
                 }
             } finally {
                 touch.clear()
+                session.released()
             }
         }
     }
@@ -201,12 +208,19 @@ internal fun DrawScope.foundPill(path: WordPath, slot: Int, alpha: Float, art: W
     along(path, 0f, path.length - 1f, WordArt.FOUND, hue, .85f * alpha, art, g, art.edge)
 }
 
-/** The swiped capsule hardens into the word's own colour from the first letter to the last. */
-private fun DrawScope.closing(fx: WordFxController, now: Float, art: WordArt, g: WordGeometry) {
+/** The swiped capsule hardens into the word's own colour from the first letter to the last, and springs shut. */
+private fun DrawScope.closing(fx: WordFxController, now: Float, art: WordArt, g: WordGeometry, alpha: Float = 1f) {
     val t = unit(now, 0f, fx.tier.lock)
     val p = art.palette
     val end = fx.found.length - 1f
     val hue = p.blocks[fx.slot]
+    if (now >= fx.tier.lock && fx.juice.snap > 0f) {
+        val swing = fx.juice.swing((now - fx.tier.lock) / fx.juice.settle)
+        val half = WordArt.FOUND + fx.juice.snap * swing
+        along(fx.found, 0f, end, half, hue, (WordArt.PILL + .3f * swing.coerceAtLeast(0f)) * alpha, art, g)
+        along(fx.found, 0f, end, half, hue, .85f * alpha, art, g, art.edge)
+        return
+    }
     if (fx.tier.punch == 0f) {
         foundPill(fx.found, fx.slot, t, art, g)
         return
@@ -222,7 +236,7 @@ internal fun DrawScope.solvedMarks(solved: WordPuzzle, fx: WordFxController, now
     if (alpha <= 0f) return
     for (i in solved.words.indices) {
         val path = solved.words[i].path
-        if (now < fx.tier.lock && i == fx.foundIndex) closing(fx, now, art, g)
+        if (now < fx.pillLasts && i == fx.foundIndex) closing(fx, now, art, g, alpha)
         else foundPill(path, fx.solvedSlots[i].coerceAtLeast(0), alpha, art, g)
     }
 }
@@ -269,10 +283,28 @@ internal fun DrawScope.fingertip(touch: WordTouch, grid: WordGrid, art: WordArt,
     val glow = Offset(g.centerX(path.start) + ray.dc * g.cell * touch.reach, g.centerY(path.start) + ray.dr * g.cell * touch.reach)
     drawCircle(tint, g.cell * .74f, glow, .12f)
     drawCircle(tint, g.cell * .6f, glow, .2f)
-    val x = g.centerX(path.end)
-    val y = g.centerY(path.end)
-    drawCircle(tint, g.cell * .47f, Offset(x, y))
-    with(art.letters) { letter(grid.letter(path.end), x, y, p.ink, scale = 1.16f) }
+    // The letters behind it let go of the light one after another, and sink back into the page.
+    for (i in 0 until path.length - 1) {
+        val gone = touch.trailOf(i)
+        if (gone >= 1f) continue
+        val left = 1 - gone
+        val at = Offset(g.centerX(path[i]), g.centerY(path[i]))
+        drawCircle(tint, g.cell * (.3f + .17f * left), at, left)
+        // The bright letter goes early and quickly. Half of it over the dark one below would be a grey nobody can read.
+        with(art.letters) { letter(grid.letter(path[i]), at.x, at.y, p.ink, (left - .55f) / .15f, 1 + .16f * left) }
+    }
+    val spring = touch.springOf(path.length - 1)
+    val juice = touch.juice
+    val scale = 1 + juice.pop * juice.swing(spring)
+    // The magnet: a new letter is pulled off its seat towards the last one and snaps back.
+    val pull = if (path.length < 2 || spring >= 1f) 0f else .22f * juice.pop / .2f * (1 - spring) * (1 - spring) * (1 - spring)
+    val x = g.centerX(path.end) - ray.dc * g.cell * pull
+    val y = g.centerY(path.end) - ray.dr * g.cell * pull
+    if (juice.halo > 0f && spring < 1f) {
+        drawCircle(tint, g.cell * (.47f + juice.halo * spring * (2 - spring)), Offset(x, y), .75f * (1 - spring), art.ring(spring))
+    }
+    drawCircle(tint, g.cell * .47f * scale, Offset(x, y))
+    with(art.letters) { letter(grid.letter(path.end), x, y, p.ink, scale = 1.16f * scale) }
 }
 
 /**
@@ -289,11 +321,15 @@ internal fun LiveSelection(session: WordSession, touch: WordTouch, modifier: Mod
     Canvas(modifier) {
         val path = touch.path
         val grid = session.engine?.puzzle?.grid
-        if (path.exists && grid != null) spell(path, touch.direction, grid, face, p, edge)
+        if (path.exists && grid != null) {
+            val swing = touch.juice.swing(touch.springOf(path.length - 1))
+            spell(path, touch.direction, grid, face, p, edge, 1 + 1.6f * touch.juice.pop * swing)
+        }
     }
 }
 
-internal fun DrawScope.spell(path: WordPath, ray: WordDirection?, grid: WordGrid, face: LetterFace, p: Palette, edge: Stroke) {
+/** [swell] is for the last letter, which has only just come in. */
+internal fun DrawScope.spell(path: WordPath, ray: WordDirection?, grid: WordGrid, face: LetterFace, p: Palette, edge: Stroke, swell: Float = 1f) {
     val against = ray?.isReverse == true
     val step = minOf(19.dp.toPx(), (size.width - 60.dp.toPx()) / path.length)
     val arrow = if (against) 22.dp.toPx() else 0f
@@ -316,5 +352,8 @@ internal fun DrawScope.spell(path: WordPath, ray: WordDirection?, grid: WordGrid
         drawLine(p.accent, Offset(tip, 0f), Offset(tip * .3f, tip * .7f), line, StrokeCap.Round)
     }
     val first = left + 10.dp.toPx() + arrow + step / 2
-    with(face) { for (i in 0 until path.length) letter(grid.letter(path[i]), first + i * step, y, if (counts) p.text else p.subtext) }
+    with(face) {
+        for (i in 0 until path.length) letter(grid.letter(path[i]), first + i * step, y, if (counts) p.text else p.subtext,
+            scale = if (i == path.length - 1) swell else 1f)
+    }
 }

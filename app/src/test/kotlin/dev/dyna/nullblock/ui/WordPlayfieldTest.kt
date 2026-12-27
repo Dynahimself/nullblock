@@ -1,6 +1,7 @@
 package dev.dyna.nullblock.ui
 
 import android.view.MotionEvent
+import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -17,8 +18,11 @@ import androidx.compose.ui.graphics.toArgb
 import dev.dyna.nullblock.AppGraph
 import dev.dyna.nullblock.audio.Haptic
 import dev.dyna.nullblock.audio.Sfx
+import dev.dyna.nullblock.data.AppSettings
 import dev.dyna.nullblock.data.AppTheme
+import dev.dyna.nullblock.data.JuiceLevel
 import dev.dyna.nullblock.data.LiveHudMode
+import dev.dyna.nullblock.data.SwapHint
 import dev.dyna.nullblock.data.WordFxDensity
 import dev.dyna.nullblock.engine.SeedCode
 import dev.dyna.nullblock.ui.theme.palette
@@ -29,6 +33,10 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -46,9 +54,12 @@ import org.robolectric.annotation.SQLiteMode
 class WordPlayfieldTest : GraphTest() {
     private val feedback = RecordingFeedback()
 
-    private fun play(name: String, mode: WordMode = WordMode.CLASSIC, seed: Long = 21, block: Phone.(AppGraph, WordField) -> Unit) {
+    /** [look] is in place before the screen opens, because a change of theme moves the test phone's bars. */
+    private fun play(name: String, mode: WordMode = WordMode.CLASSIC, seed: Long = 21, look: (AppSettings) -> AppSettings = { it },
+        block: Phone.(AppGraph, WordField) -> Unit) {
         WordModeMemory(RuntimeEnvironment.getApplication()).mode = mode
         val graph = testGraph(name, feedback)
+        graph.settings.update(look)
         graph.games.game = ActiveGame.WORDS
         graph.setResumed(true)
         graph.start()
@@ -383,7 +394,8 @@ class WordPlayfieldTest : GraphTest() {
             // A finger that rests on the board costs nothing either.
             touch(MotionEvent.ACTION_DOWN, f.x(12), f.y(12))
             touch(MotionEvent.ACTION_MOVE, f.x(34), f.y(34))
-            idle(100)
+            // The letter it took in springs for a moment, and then it is just a finger.
+            idle(400)
             assertEquals("$density $mode, held", 0, idleFrames(1500))
             touch(MotionEvent.ACTION_CANCEL, f.x(34), f.y(34))
             assertFalse(s.ticking)
@@ -499,5 +511,181 @@ class WordPlayfieldTest : GraphTest() {
                 assertEquals("$name: that swipe was for another board", 0 to 0, s.hud.words to s.hud.falseSwipes)
             }
         }
+    }
+
+    // Juice and the idle hint
+
+    /** Letters spring under a finger for a few frames each, and none of it is composition. */
+    @Test fun aLetterSpringsAndSettlesUnderTheFinger() = play("spring") { graph, f ->
+        for (juice in JuiceLevel.entries) {
+            graph.settings.update { it.copy(juice = juice) }
+            idle(600)
+            val before = recompositions
+            touch(MotionEvent.ACTION_DOWN, f.x(20), f.y(20))
+            touch(MotionEvent.ACTION_MOVE, f.x(21), f.y(21))
+            val frames = idleFrames(1000)
+            if (juice == JuiceLevel.CALM) assertEquals("CALM only lights up", 0, frames)
+            else assertTrue("$juice: $frames frames", frames in 5..40)
+            assertEquals("$juice: and then the finger just rests", 0, idleFrames(2000))
+            assertEquals("$juice", before, recompositions)
+            touch(MotionEvent.ACTION_CANCEL, f.x(21), f.y(21))
+            assertEquals("$juice", 0, idleFrames(1000))
+        }
+    }
+
+    @Test fun everyJuiceComesToACompleteRest() = play("juice", WordMode.ZEN) { graph, _ ->
+        val s = graph.wordSession
+        for (juice in JuiceLevel.entries) {
+            graph.settings.update { it.copy(juice = juice, wordFx = WordFxDensity.HYPER) }
+            // The last find clears the wave, so its badge jumps along.
+            val wave = s.hud.wave
+            while (s.hud.wave == wave) {
+                swipe(letters(10), graph.board.puzzle.words[graph.board.open().first()].path)
+                idle(120)
+            }
+            idle(3400)
+            assertEquals("$juice", -1f, s.fx.clockMs)
+            assertEquals("$juice", 0, idleFrames(2000))
+        }
+    }
+
+    @Test fun theIdleHintIsOneBurstOfFramesInAnHourOfNone() = play("hint") { graph, f ->
+        val s = graph.wordSession
+        graph.settings.update { it.copy(swapHint = SwapHint.FAST_8S) }
+        idle(50)
+        assertTrue(s.hintPending)
+        assertEquals("waiting costs nothing", 0, idleFrames(7000))
+        idle(1100)
+        assertEquals(graph.board.puzzle.words[0].path.start, s.fx.hintCell)
+        val shown = idleFrames(3000)
+        assertTrue("$shown frames", shown in 30..70)
+        assertEquals("and never again", 0, idleFrames(60_000))
+        touch(MotionEvent.ACTION_DOWN, f.x(27), f.y(27))
+        touch(MotionEvent.ACTION_CANCEL, f.x(27), f.y(27))
+        idle(8200)
+        assertTrue(s.fx.hintCell >= 0)
+        touch(MotionEvent.ACTION_DOWN, f.x(27), f.y(27))
+        assertEquals("gone under the finger", -1 to -1f, s.fx.hintCell to s.fx.clockMs)
+        assertFalse(s.hintPending)
+        idle(400)
+        assertEquals("a resting finger holds it back", 0, idleFrames(20_000))
+        touch(MotionEvent.ACTION_CANCEL, f.x(27), f.y(27))
+        assertTrue(s.hintPending)
+        idle(8200)
+        assertTrue(s.fx.hintCell >= 0)
+        click("Seed and fairness")
+        assertEquals("a glint does not play on under a sheet", -1f, s.fx.clockMs)
+        idle(900)
+        assertEquals(0, idleFrames(20_000))
+    }
+
+    /** Spring, closing pill, cheer and glint, each drawn all the way through by a warm renderer. */
+    @Test fun juiceDrawsWithoutAllocating() {
+        val g = WordGeometry(10, 996f, 996f, 3f)
+        val art = WordArt(AppTheme.CATPPUCCIN_LATTE.palette, g.cell, 3f)
+        val meter = DrawMeter(Canvas(DrawMeter.Paper()))
+        val game = WordEngine(wordInfo(WordMode.CLASSIC, WordCategory.COSMOS, 21))
+        val grid = game.puzzle.grid
+        val clock = BroadcastFrameClock()
+        val scope = CoroutineScope(Dispatchers.Unconfined + clock)
+        var nanos = 0L
+        fun until(condition: () -> Boolean) {
+            while (!condition()) {
+                clock.sendFrame(nanos)
+                nanos += 8_000_000
+                check(nanos < 9_000_000_000L) { "It never came" }
+            }
+        }
+
+        val touch = WordTouch()
+        val job = scope.launch { touch.animate() }
+        touch.press(44, 10, JuiceLevel.JUICY)
+        touch.pull(g, 3f, 0f, 3)
+        repeat(6) { clock.sendFrame(nanos.also { nanos += 8_000_000 }) }
+        assertTrue(touch.springOf(3) in 0.05f..0.6f && touch.trailOf(1) < 1f)
+        meter.assertFree("words springing letters") {
+            capsule(touch, art, g)
+            fingertip(touch, grid, art, g)
+            spell(touch.path, touch.direction, grid, art.letters, art.palette, art.edge, 1.2f)
+        }
+        job.cancel()
+
+        val fx = WordFxController(feedback)
+        fx.capture(game)
+        assertEquals(WordSwipe.FOUND, game.find(0))
+        fx.play(WordFxDensity.HYPER, game.events, false, JuiceLevel.JUICY, 9_000)
+        val run = scope.launch { fx.run() }
+        until { fx.clockMs > fx.tier.lock }
+        val shut = fx.tier.lock
+        meter.assertFree("words closing pill and hopping letters") {
+            marks(game, fx, shut + it, art, g)
+            hoppingLetters(fx, it * 2f, grid, art, g)
+        }
+        until { fx.cheer != null && fx.clockMs > fx.cheer!!.atMs + 100f }
+        val now = fx.clockMs
+        assertTrue((0 until fx.shards.count).any { !fx.shards.twinkle[it] })
+        meter.assertFree("words confetti and new best, ${fx.shards.count} pieces") { drawWordLight(fx, now + it * .4f, art, g) }
+        run.cancel()
+        fx.cancel()
+        fx.hint(WordFxDensity.RICH, grid, 44, JuiceLevel.JUICY)
+        meter.assertFree("words idle hint") { drawWordLight(fx, it * 3.7f, art, g) }
+    }
+
+    // Pictures of moments that only exist for a few frames.
+
+    @Test fun captureAJuicyFind() = play("find",
+        look = { it.copy(theme = AppTheme.CATPPUCCIN_LATTE, juice = JuiceLevel.JUICY, wordFx = WordFxDensity.HYPER) }) { graph, f ->
+        val fx = graph.wordSession.fx
+        for (i in graph.board.open().take(3)) {
+            swipe(f, graph.board.puzzle.words[i].path)
+            idle(2500)
+        }
+        assertEquals(3, graph.wordSession.hud.found)
+        // The longest word there is, so that the wave through its letters has room to show.
+        val path = graph.board.open().map { graph.board.puzzle.words[it].path }.maxBy { it.length }
+        trace(f, path)
+        png("v4_words_letter_spring")
+        lift(f, path.end)
+        while (fx.clockMs < fx.tier.lock + 16f) idle(8)
+        assertTrue(fx.pillMs >= 0f)
+        png("v4_words_juicy_find")
+    }
+
+    @Test fun captureTheIdleHint() = play("hintshot", look = { it.copy(theme = AppTheme.OCEAN_BREEZE, swapHint = SwapHint.FAST_8S) }) { graph, _ ->
+        val fx = graph.wordSession.fx
+        while (fx.hintCell < 0) idle(16)
+        while (fx.clockMs < 200f) idle(8)
+        png("v4_words_swap_hint")
+    }
+
+    /** Hitting an exact tie with the prior best keeps "Best X" until a later word strictly passes it. */
+    @Test fun anExactTieDoesNotShowNewBestUntilPassed() = play("word_tie") { graph, f ->
+        val s = graph.wordSession
+        s.startRun(wordInfo(WordMode.CLASSIC, WordCategory.NATURE, 21))
+        pumpUntil("past run") { !s.busy }
+        assertEquals(WordSwipe.FOUND, s.swipe(graph.board.puzzle.words[0].path, 0L))
+        val tieScore = s.hud.score
+        s.forfeit()
+        pumpUntil("forfeit") { !s.busy }
+        runBlocking { graph.wordTelemetry.flush() }
+
+        s.startRun(wordInfo(WordMode.CLASSIC, WordCategory.NATURE, 21))
+        pumpUntil("word tie run") { !s.busy }
+        idle(200)
+        assertEquals(tieScore, s.priorBest)
+        feedback.sounds.clear()
+
+        assertEquals(WordSwipe.FOUND, s.swipe(graph.board.puzzle.words[0].path, 0L))
+        idle(2500)
+        assertEquals(tieScore, s.hud.score)
+        assertFalse("exact tie must not claim New best", shows("New best"))
+        assertTrue(shows("Best "))
+        assertEquals(0, feedback.sounds.count { it == Sfx.NEW_BEST })
+
+        assertEquals(WordSwipe.FOUND, s.swipe(graph.board.puzzle.words[1].path, 0L))
+        idle(2500)
+        assertTrue(s.hud.score > tieScore)
+        assertTrue("passing priorBest shows New best", shows("New best"))
+        assertEquals(1, feedback.sounds.count { it == Sfx.NEW_BEST })
     }
 }

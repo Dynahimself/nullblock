@@ -5,6 +5,7 @@ import dev.dyna.nullblock.AppGraph
 import dev.dyna.nullblock.audio.Haptic
 import dev.dyna.nullblock.audio.Sfx
 import dev.dyna.nullblock.crystal.*
+import dev.dyna.nullblock.data.SwapHint
 import dev.dyna.nullblock.engine.*
 import dev.dyna.nullblock.telemetry.MoveTiming
 import dev.dyna.nullblock.telemetry.WordPostMortem
@@ -477,6 +478,217 @@ class WordSessionTest : GraphTest() {
             runBlocking { g.telemetry.read { execSQL("CREATE TRIGGER stuck BEFORE DELETE ON $table BEGIN SELECT RAISE(ABORT, 'stuck'); END") } }
             assertFalse("$table is still there", g.reset())
             assertNotNull("and the player is told", ActiveGame.entries.firstNotNullOfOrNull { g.live(it).notice })
+        }
+    }
+
+    // New best
+
+    /** One finished Zen run of [words] finds, so that there is something to beat. */
+    private fun AppGraph.past(words: Int): Long {
+        val game = WordEngine(WordRunInfo(WordMode.ZEN, seedOf(77), WordCategory.NATURE))
+        WordBot(1, .2).play(this, game, words)
+        game.forfeit()
+        wordTelemetry.checkpoint(game)
+        runBlocking { wordTelemetry.flush() }
+        return game.score
+    }
+
+    private fun WordSession.step() {
+        now += 2500
+        find()
+        playOut { fx.run() }
+    }
+
+    private fun WordSession.reopen(g: AppGraph) {
+        switchMode(WordMode.CLASSIC)
+        g.settle()
+        switchMode(WordMode.ZEN)
+        g.settle()
+    }
+
+    private val fanfares get() = feedback.sounds.count { it == Sfx.NEW_BEST }
+
+    @Test fun aFirstRunHasNothingToBeat() {
+        val g = graph("firstbest", WordMode.ZEN)
+        val s = g.wordSession
+        repeat(12) { s.step() }
+        assertTrue(s.hud.score > 0 && s.best == s.hud.score)
+        assertEquals("a best of zero is not a best", 0, fanfares)
+    }
+
+    @Test fun aNewBestIsCheeredOncePerRun() {
+        val g = graph("newbest")
+        val s = g.wordSession
+        val old = g.past(4)
+        s.switchMode(WordMode.ZEN)
+        g.settle()
+        assertEquals(old, s.best)
+        while (s.hud.score <= old) {
+            assertEquals("${s.hud.score} of $old", 0, fanfares)
+            s.step()
+        }
+        assertEquals("on the very word that beat it", 1, fanfares)
+        repeat(4) { s.step() }
+        assertEquals("never twice", 1, fanfares)
+        // The saved run comes back already ahead of the old best.
+        s.reopen(g)
+        assertTrue(s.hud.score > old)
+        repeat(3) { s.step() }
+        assertEquals("not on resume either", 1, fanfares)
+        // The next run has a higher bar, and one fanfare of its own.
+        val higher = s.hud.score
+        s.playAgain()
+        g.settle()
+        assertEquals(higher, s.best)
+        while (s.hud.score <= higher) s.step()
+        repeat(2) { s.step() }
+        assertEquals(2, fanfares)
+    }
+
+    @Test fun aRunResumedShortOfTheBestCanStillBeatIt() {
+        val g = graph("resumebest")
+        val s = g.wordSession
+        val old = g.past(5)
+        s.switchMode(WordMode.ZEN)
+        g.settle()
+        s.step()
+        assertTrue("${s.hud.score} of $old", s.hud.score <= old)
+        s.reopen(g)
+        while (s.hud.score <= old) s.step()
+        assertEquals(1, fanfares)
+    }
+
+    // The idle hint
+
+    private fun hinted(name: String, hint: SwapHint, mode: WordMode = WordMode.CLASSIC): AppGraph {
+        val g = graph(name, mode)
+        g.settings.update { it.copy(swapHint = hint) }
+        pumpUntil("the setting") { g.wordSession.hintPending == (hint != SwapHint.OFF && mode != WordMode.CIPHER) }
+        return g
+    }
+
+    private val WordSession.pointing get() = fx.hintCell >= 0
+
+    @Test fun theHintWaitsAsLongAsItWasToldAndComesOnce() {
+        for ((hint, wait) in listOf(SwapHint.FAST_8S to 8_000L, SwapHint.CALM_15S to 15_000L)) {
+            val g = hinted("wait$hint", hint)
+            val s = g.wordSession
+            s.find(0)
+            playOut { s.fx.run() }
+            s.pressed()
+            s.released()
+            pass(wait - 50)
+            assertFalse("$hint: too early", s.pointing)
+            pass(100)
+            assertEquals("$hint: where the first open word begins", s.word(s.open().first()).start, s.fx.hintCell)
+            assertFalse("nothing else is pending", s.hintPending)
+            playOut { s.fx.run() }
+            assertEquals(-1f, s.fx.clockMs)
+            repeat(10) {
+                pass(20_000)
+                assertFalse("$hint: it never repeats by itself", s.pointing || s.hintPending)
+            }
+            s.pressed()
+            s.released()
+            assertTrue("the player is back, so it may come again", s.hintPending)
+            g.setResumed(false)
+        }
+    }
+
+    @Test fun offNeverHintsAndCipherNeverGivesOneAway() {
+        for ((hint, mode) in listOf(SwapHint.OFF to WordMode.CLASSIC, SwapHint.FAST_8S to WordMode.CIPHER, SwapHint.CALM_15S to WordMode.CIPHER)) {
+            val g = hinted("$hint$mode", hint, mode)
+            val s = g.wordSession
+            s.pressed()
+            s.released()
+            s.find()
+            playOut { s.fx.run() }
+            assertFalse("$hint $mode", s.hintPending)
+            pass(60_000)
+            assertFalse("$hint $mode", s.pointing)
+            assertEquals(-1f, s.fx.clockMs)
+            g.setResumed(false)
+        }
+    }
+
+    @Test fun everyModeWithoutPaidHintsHasTheFreeOne() {
+        val g = hinted("modes", SwapHint.FAST_8S, WordMode.CIPHER)
+        val s = g.wordSession
+        for (mode in listOf(WordMode.ZEN, WordMode.DAILY, WordMode.BLITZ, WordMode.CLASSIC)) {
+            s.switchMode(mode)
+            g.settle()
+            pumpUntil("$mode") { s.hintPending }
+            pass(8_100)
+            assertTrue("$mode", s.pointing)
+            s.switchMode(WordMode.CIPHER)
+            assertFalse(s.pointing)
+            g.settle()
+            pass(9_000)
+            assertFalse("$mode, then CIPHER", s.pointing || s.hintPending)
+        }
+    }
+
+    /** Whatever the player does, the old wait and the old glint are gone, and at most one new wait begins. */
+    @Test fun everyActionTakesTheHintBack() {
+        val g = hinted("actions", SwapHint.FAST_8S, WordMode.ZEN)
+        val s = g.wordSession
+        val acts = listOf<Triple<String, Boolean, () -> Unit>>(
+            Triple("miss", true) { s.miss() },
+            Triple("find", true) { s.find() },
+            Triple("finger down", false) { s.pressed() },
+            Triple("finger up", true) { s.released() },
+            Triple("mode switch", true) {
+                s.switchMode(if (s.mode == WordMode.ZEN) WordMode.CLASSIC else WordMode.ZEN)
+                assertFalse("while the next board loads", s.hintPending || s.pointing)
+                g.settle()
+            },
+            Triple("category", true) {
+                s.switchCategory(if (s.category == WordCategory.NATURE) WordCategory.ARCANA else WordCategory.NATURE)
+                assertFalse(s.hintPending || s.pointing)
+                g.settle()
+            },
+            Triple("new run", true) {
+                s.playAgain()
+                assertFalse(s.hintPending || s.pointing)
+                g.settle()
+            },
+            Triple("reset", true) {
+                s.resetAll { }
+                assertFalse(s.hintPending || s.pointing)
+                g.settle()
+            },
+            Triple("sheet", false) { s.setVisible(false) },
+            Triple("sheet gone", true) { s.setVisible(true) },
+            Triple("background", false) { g.setResumed(false) },
+            Triple("foreground", true) { g.setResumed(true) },
+            Triple("both in one frame", true) {
+                g.setResumed(false)
+                g.setResumed(true)
+            },
+            Triple("setting off", false) { g.settings.update { it.copy(swapHint = SwapHint.OFF) } },
+            Triple("setting on", true) { g.settings.update { it.copy(swapHint = SwapHint.FAST_8S) } },
+            Triple("run over", false) { s.forfeit() })
+        for ((name, waits, act) in acts) for (glinting in listOf(false, true)) {
+            if (s.report != null) break
+            // Showing a board that is already there is not an action.
+            if (glinting && name in listOf("sheet gone", "foreground", "setting on")) continue
+            pass(if (glinting) 9_000 else 7_000)
+            if (glinting && s.hintPending) fail("$name: still waiting")
+            act()
+            assertFalse("$name, glinting $glinting: the glint goes at once", s.pointing)
+            playOut { s.fx.run() }
+            pumpUntil(name) { s.hintPending == waits }
+            pass(5_000)
+            assertFalse("$name: the old wait is dead", s.pointing)
+            if (!waits && name != "run over") {
+                pass(30_000)
+                assertFalse("$name: nothing may glow", s.pointing)
+            }
+            if (waits) {
+                pass(3_300)
+                pumpUntil("$name: the new wait ends") { s.pointing }
+                assertFalse(s.hintPending)
+            }
         }
     }
 }

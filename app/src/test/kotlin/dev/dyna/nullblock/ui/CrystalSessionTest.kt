@@ -5,6 +5,7 @@ import dev.dyna.nullblock.AppGraph
 import dev.dyna.nullblock.audio.Haptic
 import dev.dyna.nullblock.audio.Sfx
 import dev.dyna.nullblock.crystal.*
+import dev.dyna.nullblock.data.SwapHint
 import dev.dyna.nullblock.engine.*
 import dev.dyna.nullblock.telemetry.CrystalPostMortem
 import dev.dyna.nullblock.telemetry.MoveTiming
@@ -387,5 +388,235 @@ class CrystalSessionTest : GraphTest() {
         assertEquals("nullblock-block-2026-01-02.json", exportName(ActiveGame.BLOCK, dev.dyna.nullblock.ui.stats.ExportFormat.JSON, day))
         assertEquals("nullblock-crystal-2026-01-02.csv", exportName(ActiveGame.CRYSTAL, dev.dyna.nullblock.ui.stats.ExportFormat.CSV, day))
         assertEquals("nullblock-words-2026-01-02.json", exportName(ActiveGame.WORDS, dev.dyna.nullblock.ui.stats.ExportFormat.JSON, day))
+    }
+
+    // New best
+
+    /** One finished Zen run of [moves] swaps, so that there is something to beat. */
+    private fun AppGraph.past(moves: Int = 1): Long {
+        val game = CrystalEngine(CrystalRunInfo(CrystalMode.ZEN, seedOf(77)))
+        CrystalBot(1, .0).play(this, game, moves)
+        game.forfeit()
+        crystalTelemetry.checkpoint(game)
+        runBlocking { crystalTelemetry.flush() }
+        return game.score
+    }
+
+    private fun CrystalSession.step() {
+        now += 400
+        val (a, b) = anySwap()
+        assertTrue(swap(a, b, timing(0)))
+        playOut { fx.run() }
+    }
+
+    private fun CrystalSession.reopen(g: AppGraph) {
+        switchMode(CrystalMode.ARCANE)
+        g.settle()
+        switchMode(CrystalMode.ZEN)
+        g.settle()
+    }
+
+    private val fanfares get() = feedback.sounds.count { it == Sfx.NEW_BEST }
+
+    @Test fun aFirstRunHasNothingToBeat() {
+        val g = graph("firstbest", CrystalMode.ZEN)
+        val s = g.crystalSession
+        repeat(8) { s.step() }
+        assertTrue(s.hud.score > 0 && s.best == s.hud.score)
+        assertEquals("a best of zero is not a best", 0, fanfares)
+    }
+
+    @Test fun aNewBestIsCheeredOncePerRun() {
+        val g = graph("newbest", CrystalMode.ARCANE)
+        val s = g.crystalSession
+        val old = g.past(3)
+        s.switchMode(CrystalMode.ZEN)
+        g.settle()
+        assertEquals(old, s.best)
+        while (s.hud.score <= old) {
+            assertEquals("${s.hud.score} of $old", 0, fanfares)
+            s.step()
+        }
+        assertEquals("on the very swap that beat it", 1, fanfares)
+        assertTrue(Haptic.COMBO in feedback.haptics)
+        repeat(6) { s.step() }
+        assertEquals("never twice", 1, fanfares)
+        // The saved run comes back already ahead of the old best.
+        s.reopen(g)
+        assertTrue(s.hud.score > old)
+        repeat(4) { s.step() }
+        assertEquals("not on resume either", 1, fanfares)
+        // The next run has a higher bar, and one fanfare of its own.
+        val higher = s.hud.score
+        s.playAgain()
+        g.settle()
+        assertEquals(higher, s.best)
+        while (s.hud.score <= higher) s.step()
+        repeat(3) { s.step() }
+        assertEquals(2, fanfares)
+    }
+
+    @Test fun aRunResumedShortOfTheBestCanStillBeatIt() {
+        val g = graph("resumebest", CrystalMode.ARCANE)
+        val s = g.crystalSession
+        val old = g.past(4)
+        s.switchMode(CrystalMode.ZEN)
+        g.settle()
+        s.step()
+        assertTrue("${s.hud.score} of $old", s.hud.score <= old)
+        s.reopen(g)
+        while (s.hud.score <= old) s.step()
+        assertEquals(1, fanfares)
+    }
+
+    // The idle hint
+
+    private fun hinted(name: String, hint: SwapHint, mode: CrystalMode = CrystalMode.CLASSIC): AppGraph {
+        val g = graph(name, mode)
+        g.settings.update { it.copy(swapHint = hint) }
+        pumpUntil("the setting") { g.crystalSession.hintPending == (hint != SwapHint.OFF) }
+        return g
+    }
+
+    private val CrystalSession.pointing get() = fx.hintFrom >= 0
+
+    @Test fun theHintWaitsAsLongAsItWasToldAndComesOnce() {
+        for ((hint, wait) in listOf(SwapHint.FAST_8S to 8_000L, SwapHint.CALM_15S to 15_000L)) {
+            val g = hinted("wait$hint", hint)
+            val s = g.crystalSession
+            s.pressed()
+            s.released()
+            pass(wait - 50)
+            assertFalse("$hint: too early", s.pointing)
+            pass(100)
+            assertTrue("$hint", s.pointing)
+            assertFalse("nothing else is pending", s.hintPending)
+            val (a, b) = s.fx.hintFrom to s.fx.hintTo
+            assertTrue("a real swap", s.engine!!.board.isValidSwap(a, b))
+            playOut { s.fx.run() }
+            assertEquals(-1f, s.fx.clockMs)
+            repeat(10) {
+                pass(20_000)
+                assertFalse("$hint: it never repeats by itself", s.pointing || s.hintPending)
+            }
+            s.pressed()
+            s.released()
+            assertTrue("the player is back, so it may come again", s.hintPending)
+            g.setResumed(false)
+        }
+    }
+
+    @Test fun offNeverHints() {
+        val s = hinted("off", SwapHint.OFF).crystalSession
+        s.pressed()
+        s.released()
+        assertFalse(s.hintPending)
+        pass(60_000)
+        assertFalse(s.pointing)
+        assertEquals(-1f, s.fx.clockMs)
+    }
+
+    /** Whatever the player does, the old wait and the old glint are gone, and at most one new wait begins. */
+    @Test fun everyActionTakesTheHintBack() {
+        val g = hinted("actions", SwapHint.FAST_8S, CrystalMode.ARCANE)
+        val s = g.crystalSession
+        val acts = listOf<Triple<String, Boolean, () -> Unit>>(
+            Triple("invalid swap", true) { s.noSwap().let { (a, b) -> assertFalse(s.swap(a, b, MoveTiming(1, 1, 0))) } },
+            Triple("valid swap", true) { s.anySwap().let { (a, b) -> assertTrue(s.swap(a, b, MoveTiming(1, 1, 0))) } },
+            Triple("finger down", false) { s.pressed() },
+            Triple("finger up", true) { s.released() },
+            Triple("mode switch", true) {
+                s.switchMode(if (s.mode == CrystalMode.ZEN) CrystalMode.ARCANE else CrystalMode.ZEN)
+                assertFalse("while the next board loads", s.hintPending || s.pointing)
+                g.settle()
+            },
+            Triple("new run", true) {
+                s.playAgain()
+                assertFalse(s.hintPending || s.pointing)
+                g.settle()
+            },
+            Triple("reset", true) {
+                s.resetAll { }
+                assertFalse(s.hintPending || s.pointing)
+                g.settle()
+            },
+            Triple("sheet", false) { s.setVisible(false) },
+            Triple("sheet gone", true) { s.setVisible(true) },
+            Triple("background", false) { g.setResumed(false) },
+            Triple("foreground", true) { g.setResumed(true) },
+            Triple("both in one frame", true) {
+                g.setResumed(false)
+                g.setResumed(true)
+            },
+            Triple("setting off", false) { g.settings.update { it.copy(swapHint = SwapHint.OFF) } },
+            Triple("setting on", true) { g.settings.update { it.copy(swapHint = SwapHint.FAST_8S) } },
+            Triple("run over", false) { s.forfeit() })
+        for ((name, waits, act) in acts) for (glinting in listOf(false, true)) {
+            if (s.report != null) break
+            // Showing a board that is already there is not an action.
+            if (glinting && name in listOf("sheet gone", "foreground", "setting on")) continue
+            pass(if (glinting) 9_000 else 7_000)
+            if (glinting && s.hintPending) fail("$name: still waiting")
+            act()
+            assertFalse("$name, glinting $glinting: the glint goes at once", s.pointing)
+            playOut { s.fx.run() }
+            pumpUntil(name) { s.hintPending == waits }
+            pass(5_000)
+            assertFalse("$name: the old wait is dead", s.pointing)
+            if (name == "finger down" || name == "sheet" || name == "background" || name == "setting off") {
+                pass(30_000)
+                assertFalse("$name: nothing may glow", s.pointing)
+            }
+            if (waits) {
+                pass(3_300)
+                pumpUntil("$name: the new wait ends") { s.pointing }
+                assertFalse(s.hintPending)
+            }
+        }
+    }
+
+    @Test fun anArmedAbilityHoldsTheHintBack() {
+        val g = graph("armed", CrystalMode.ARCANE)
+        val s = g.crystalSession
+        rewriteCrystals(g, s.engine!!) { it.copy(charge = 100) }
+        val saved = runBlocking { g.crystalTelemetry.resume(CrystalMode.ARCANE)!! }
+        s.switchMode(CrystalMode.ZEN)
+        g.settle()
+        rewriteCrystals(g, saved) { it }
+        s.switchMode(CrystalMode.ARCANE)
+        g.settle()
+        g.settings.update { it.copy(swapHint = SwapHint.FAST_8S) }
+        pumpUntil("the wait") { s.hintPending }
+        s.aimAt(CrystalAim.TRANSMUTE)
+        assertFalse("a swap is not what the next tap does", s.hintPending)
+        pass(20_000)
+        assertFalse(s.pointing)
+        s.aimAt(CrystalAim.NONE)
+        assertTrue(s.hintPending)
+        s.aimAt(CrystalAim.SHATTER)
+        assertTrue(s.strike(20))
+        assertTrue("an ability is a move like any other", s.hintPending)
+        playOut { s.fx.run() }
+        pass(11_000)
+        assertTrue(s.pointing)
+    }
+
+    /** The hint keeps the game going. It never plays it: a craft or a combo on the board stays the player's to find. */
+    @Test fun theHintIsThePlainestSwapThereIs() {
+        val g = hinted("plain", SwapHint.FAST_8S, CrystalMode.ZEN)
+        val s = g.crystalSession
+        var spared = 0
+        repeat(25) { n ->
+            s.replay(CrystalRunInfo(CrystalMode.ZEN, seedOf(300L + n)))
+            g.settle()
+            pumpUntil("the wait") { s.hintPending }
+            pass(8_100)
+            assertTrue(s.pointing)
+            val reading = Reference(s.engine!!.board)
+            val tiers = reading.swaps().map { (a, b) -> reading.tier(a, b) }
+            assertEquals(tiers.min(), reading.tier(s.fx.hintFrom, s.fx.hintTo))
+            if (tiers.max() > tiers.min()) spared++
+        }
+        assertTrue("$spared boards had something better to find", spared >= 3)
     }
 }

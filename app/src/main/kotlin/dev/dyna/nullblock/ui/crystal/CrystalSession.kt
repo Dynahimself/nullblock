@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import dev.dyna.nullblock.audio.GameFeedback
 import dev.dyna.nullblock.audio.Haptic
 import dev.dyna.nullblock.audio.Sfx
@@ -22,6 +23,10 @@ import dev.dyna.nullblock.telemetry.MoveTiming
 import dev.dyna.nullblock.ui.LiveSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 /** Header, badge and live-strip figures, rebuilt once per action. */
@@ -87,10 +92,28 @@ class CrystalSession(
     /** What Transmute makes, or null to let the rules pick the widest blast for the cell. */
     var transmuteTo by mutableStateOf<CrystalSpecial?>(null)
 
+    var priorBest by mutableLongStateOf(0L)
+        private set
     private var touchedAt = -1L
     private var pace = CrystalPace(0, 0, 0)
-    private var bestBefore = 0L
+    /** A run beats the old best once. Later moves only raise a best that is already its own. */
+    private var bestCelebrated = false
     private val swaps = CrystalSwaps()
+    private val idle = IdleHint(scope, ready = {
+        active && !busy && !pressing && aim == CrystalAim.NONE && report == null && engine?.isOver == false
+    }, show = ::pointOut)
+    private var pressing = false
+    /** Bumped whenever the board leaves the screen, so that no return goes unnoticed, however quick. */
+    private var departures by mutableIntStateOf(0)
+    internal val hintPending get() = idle.waiting
+
+    init {
+        // The board came up, a run was dealt or the setting moved: the wait for a hint begins again.
+        scope.launch {
+            combine(snapshotFlow { departures to engine.takeIf { active && !busy } },
+                settings.map { it.swapHint }.distinctUntilChanged()) { _, _ -> }.collect { awaitIdle() }
+        }
+    }
 
     val mode get() = engine?.info?.mode ?: memory.mode
     val staleDaily: LocalDate?
@@ -112,15 +135,20 @@ class CrystalSession(
         if (game.isOver) finish(game)
     }
 
-    override fun stopFx() = fx.cancel()
+    override fun stopFx() {
+        idle.cancel()
+        fx.cancel()
+    }
 
     override fun onHidden() {
         stopFx()
+        departures++
         touchedAt = -1
     }
 
     private fun finish(game: CrystalEngine) {
         aim = CrystalAim.NONE
+        fx.dropRecord()
         watch(telemetry.checkpoint(game))
         // Leaving a Zen run is a choice, not a defeat, so it does not sound like one.
         val chosen = game.info.mode == CrystalMode.ZEN
@@ -139,7 +167,7 @@ class CrystalSession(
     fun switchMode(next: CrystalMode) {
         if (engine?.info?.mode == next || busy) return
         aim = CrystalAim.NONE
-        fx.cancel()
+        stopFx()
         transition {
             checkpoint()
             open(next)
@@ -160,7 +188,7 @@ class CrystalSession(
     fun startRun(info: CrystalRunInfo) {
         if (busy) return
         aim = CrystalAim.NONE
-        fx.cancel()
+        stopFx()
         transition {
             checkpoint()
             val previous = engine?.takeIf { it.info.mode == info.mode } ?: saved(info.mode)
@@ -176,7 +204,7 @@ class CrystalSession(
     fun resetAll(done: (Boolean) -> Unit) {
         val next = mode
         aim = CrystalAim.NONE
-        fx.cancel()
+        stopFx()
         transition {
             engine = null
             report = null
@@ -201,9 +229,11 @@ class CrystalSession(
     private fun begin(info: CrystalRunInfo) = CrystalEngine(info).also { watch(telemetry.checkpoint(it)) }
 
     private suspend fun adopt(game: CrystalEngine, history: CrystalPace) {
-        bestBefore = attempt("Best score is unavailable.") { telemetry.bestScore(game.info.mode) } ?: 0L
-        best = maxOf(bestBefore, game.score)
-        fx.cancel()
+        priorBest = attempt("Best score is unavailable.") { telemetry.bestScore(game.info.mode) } ?: 0L
+        best = maxOf(priorBest, game.score)
+        // A resumed run that had already won its fanfare does not get another.
+        bestCelebrated = game.score > priorBest
+        stopFx()
         engine = game
         pace = history
         report = null
@@ -244,7 +274,8 @@ class CrystalSession(
         val level = settings.value.crystalFx
         if (!game.board.isValidSwap(from, to)) {
             fx.capture(game.board)
-            fx.refuse(level, from, to)
+            fx.refuse(level, from, to, settings.value.juice)
+            awaitIdle()
             return false
         }
         bankTime()
@@ -254,10 +285,17 @@ class CrystalSession(
         watch(telemetry.recordMove(game, timing))
         pace = CrystalPace(pace.moves + 1, pace.thinkMs + timing.thinkMs,
             pace.missedCrafts + if (game.lastMove.metrics.missedSpecialCraft) 1 else 0)
-        fx.play(level, game.events, game.isOver, lead)
+        fx.play(level, game.events, game.isOver, lead, settings.value.juice, record(game.score))
         settleClock()
         refresh()
         return true
+    }
+
+    /** [score] if it has just become the first ever to beat a best worth beating, or zero. */
+    private fun record(score: Long): Long {
+        if (bestCelebrated || priorBest <= 0 || score <= priorBest) return 0
+        bestCelebrated = true
+        return score
     }
 
     /** Thinking starts when the board has stopped moving, not when the finger let go. */
@@ -280,6 +318,7 @@ class CrystalSession(
         if (!allowed || aim == next) return
         aim = next
         if (next != CrystalAim.NONE) feedback.play(Haptic.PICKUP)
+        awaitIdle()
     }
 
     /** Fires whatever is armed at [cell]. */
@@ -310,11 +349,12 @@ class CrystalSession(
         if (!game.act()) {
             // Still armed: a special cannot be transmuted, but its neighbour can.
             feedback.play(Haptic.DENIED)
+            awaitIdle()
             return false
         }
         watch(telemetry.checkpoint(game))
         aim = CrystalAim.NONE
-        fx.play(settings.value.crystalFx, game.events, game.isOver)
+        fx.play(settings.value.crystalFx, game.events, game.isOver, 0f, settings.value.juice, record(game.score))
         refresh()
         return true
     }
@@ -328,12 +368,58 @@ class CrystalSession(
         best = maxOf(best, game.score)
         val reason = game.endReason
         if (reason != null && report == null) {
-            report = CrystalRunReport(game.info, game.score, bestBefore, game.score > bestBefore, reason, game.moves,
+            report = CrystalRunReport(game.info, game.score, priorBest, game.score > priorBest, reason, game.moves,
                 totals.crystals, totals.maxDepth, hud.crafted, totals.megaCombos, pace.avgThinkMs, pace.missedCrafts,
                 game.activePlayMs, if (reason == CrystalEndReason.MOVES_SPENT)
-                    minOf(fx.settleMs, CrystalFxController.MAX_SETTLE_MS).toInt() else 0)
+                    (minOf(fx.settleMs, CrystalFxController.MAX_SETTLE_MS) + fx.encoreMs).toInt() else 0)
         }
         revision++
         syncClock()
+        awaitIdle()
+    }
+
+    // The idle hint
+
+    /** A finger is on the board: nothing is pending and nothing glows until it lifts. */
+    fun pressed() {
+        pressing = true
+        idle.cancel()
+        fx.endHint()
+    }
+
+    fun released() {
+        pressing = false
+        awaitIdle()
+    }
+
+    /** Everything the player does ends up here. One wait begins, from the moment the board is still. */
+    private fun awaitIdle() {
+        fx.endHint()
+        idle.restart(settings.value.swapHint, if (fx.settled) 0L else (fx.settleMs - fx.clockMs).toLong())
+    }
+
+    /**
+     * Shows a swap that is certainly legal, and the plainest there is. A hint gets a stuck player going
+     * again. Finding the move that forges a special, or firing one, stays theirs, and so does the
+     * "missed craft" figure that measures it.
+     */
+    private fun pointOut() {
+        val board = engine?.board ?: return
+        if (!fx.settled) return
+        var from = -1
+        var to = -1
+        var least = Int.MAX_VALUE
+        board.findAllValidSwaps(swaps).forEach { a, b ->
+            val loaded = board.special(a) != CrystalSpecial.NONE || board.special(b) != CrystalSpecial.NONE
+            val worth = CrystalMoveAnalyzer.craftTier(board, a, b) + if (loaded) 3 else 0
+            if (worth < least) {
+                least = worth
+                from = a
+                to = b
+            }
+        }
+        if (from < 0) return
+        fx.capture(board)
+        fx.hint(settings.value.crystalFx, from, to, settings.value.juice)
     }
 }

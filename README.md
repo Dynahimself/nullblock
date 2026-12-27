@@ -40,13 +40,16 @@ Every move stays in SQLite on your phone. The Telemetry tab covers all three gam
 
 ## Look and feel
 
-Catppuccin Mocha is the default of ten themes: Sakura Cream, Latte, Matcha Garden and Ocean Breeze are bright, while AMOLED, Nord, High Contrast, Sunset Arcade and Starlight Berry are dark. The pieces have their own choices. Blocks come in eight textures, letters on four kinds of tile and boards in three surfaces. Gems come in six finishes, and each of the six takes any of sixteen shapes. Every colour, down to the facets of the gems, is a token in [`Palette.kt`](app/src/main/kotlin/dev/dyna/nullblock/ui/theme/Palette.kt), and a test keeps it that way. Each game has its own effects setting: Block FX runs Full, Reduced or Minimal, while Crystal FX and Word FX run Off, Subtle, Rich or Hyper. All sounds are synthesised on the device.
+Catppuccin Mocha is the default of ten themes: Sakura Cream, Latte, Matcha Garden and Ocean Breeze are bright, while AMOLED, Nord, High Contrast, Sunset Arcade and Starlight Berry are dark. The pieces have their own choices. Blocks come in eight textures, letters on four kinds of tile and boards in three surfaces. Gems come in six finishes, each of the six cuts takes any of sixteen shapes, and four ready-made sets change them all at once. Every colour, down to the facets of the gems, is a token in [`Palette.kt`](app/src/main/kotlin/dev/dyna/nullblock/ui/theme/Palette.kt), and a test keeps it that way.
+
+**Juice** sets how lively the app feels, in all three games. Calm holds still, Lively is the default, and Juicy adds bigger bounces, brighter flashes and confetti. A run that passes your best gets a fanfare, once. Each game also has its own effects setting: Block FX runs Full, Reduced or Minimal, while Crystal FX and Word FX run Off, Subtle, Rich or Hyper. **Swap hint** points at a Crystal move or lights the first letter of an unfound word in Words (except Cipher, where hints cost Surge) after 8 or 15 seconds of thought, or never.
+
+There are four sound packs: Studio, Arcade, Cozy and Retro. All sounds are synthesised on the device.
 
 ## Track releases in Obtainium
 
-1. In Obtainium settings, add a GitHub personal access token with read access to this private repository. Keep the token out of the URL.
-2. Choose **Add app**, paste this repository’s GitHub URL and select the [GitHub source](https://wiki.obtainium.imranr.dev/sources/#github).
-3. Track releases tagged `vX.Y.Z`. Install the signed `NullBlock-vX.Y.Z.apk` asset, for example `NullBlock-v3.0.0.apk`.
+1. Choose **Add app**, paste this repository’s GitHub URL and select the [GitHub source](https://wiki.obtainium.imranr.dev/sources/#github).
+2. Track releases tagged `vX.Y.Z`. Install the signed `NullBlock-vX.Y.Z.apk` asset, for example `NullBlock-v4.0.0.apk`.
 
 ## Build and verify
 

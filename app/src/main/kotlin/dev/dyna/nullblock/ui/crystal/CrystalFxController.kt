@@ -12,13 +12,17 @@ import dev.dyna.nullblock.audio.Haptic
 import dev.dyna.nullblock.audio.Sfx
 import dev.dyna.nullblock.crystal.*
 import dev.dyna.nullblock.data.CrystalFxDensity
+import dev.dyna.nullblock.data.JuiceLevel
 import dev.dyna.nullblock.ui.game.Callout
 import dev.dyna.nullblock.ui.game.CalloutTone
+import dev.dyna.nullblock.ui.grouped
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -50,8 +54,8 @@ internal class ShardPool {
         return (seed ushr 8) / 16777216f
     }
 
-    /** A full pool drops the request, so the busiest chain costs no more than [limit] shapes. */
-    fun burst(limit: Int, n: Int, cx: Float, cy: Float, hue: Int, atMs: Float, speed: Float, twinkling: Boolean) {
+    /** A full pool drops the request, so the busiest chain costs no more than [limit] shapes. [hang] stretches their lives. */
+    fun burst(limit: Int, n: Int, cx: Float, cy: Float, hue: Int, atMs: Float, speed: Float, twinkling: Boolean, hang: Float = 1f) {
         repeat(min(n, limit - count)) {
             val i = count++
             val angle = random() * 6.2832f
@@ -63,9 +67,27 @@ internal class ShardPool {
             size[i] = if (twinkling) .2f + .22f * random() else .16f + .2f * random()
             spin[i] = random() * 2 - 1
             bornMs[i] = atMs + if (twinkling) 90f * random() else 0f
-            lifeMs[i] = if (twinkling) 220f + 200f * random() else 230f + 190f * random()
+            lifeMs[i] = (if (twinkling) 220f + 200f * random() else 230f + 190f * random()) * hang
             color[i] = hue
             twinkle[i] = twinkling
+        }
+    }
+
+    /** Twinkles sinking over the upper part of a board [width] cells wide, for a new best. Two in three are gold. */
+    fun shower(n: Int, width: Int, atMs: Float) {
+        repeat(min(n, CAPACITY - count)) {
+            val i = count++
+            x[i] = width * random()
+            y[i] = width * (.62f * random() - .06f)
+            // Sized and timed for eight cells. A finer board has to look the same from where the player sits.
+            vx[i] = width * .15f * (random() - .5f)
+            vy[i] = width * (.2f + .32f * random())
+            size[i] = width * (.042f + .05f * random())
+            spin[i] = random() * 2 - 1
+            bornMs[i] = atMs + SHOWER_SPREAD * random()
+            lifeMs[i] = SHOWER_LIFE * (.55f + .45f * random())
+            color[i] = if (it % 3 == 2) EMBER else GOLD
+            twinkle[i] = true
         }
     }
 
@@ -108,6 +130,12 @@ internal class ShardPool {
 
     companion object {
         const val CAPACITY = 160
+        /** Hues of no gem. Zero and up are palette slots. */
+        const val GOLD = -1
+        const val EMBER = -2
+        private const val SHOWER_SPREAD = 520f
+        private const val SHOWER_LIFE = 860f
+        const val SHOWER_MS = SHOWER_SPREAD + SHOWER_LIFE
     }
 }
 
@@ -179,6 +207,22 @@ internal class FxTier(val swap: Float, val wave: Float, val pop: Float, val lead
     val shuffle: Float, val tail: Float, val shards: Int, val lights: Int, val perGem: Int, val punch: Float)
 
 /**
+ * What a [JuiceLevel] means in numbers: how much rubber there is in the gems, and how loudly the board
+ * cheers. How much light it has to cheer with stays the business of [FxTier]. Distances are in cells.
+ */
+internal class CrystalJuice(
+    /** A swap: its length against the tier's, how hard it springs past its cell, and how far the pair bows around each other. */
+    val swap: Float, val spring: Float, val arc: Float,
+    /** A landing: the deepest squash, the length of one wobble, and when it is over. In milliseconds. */
+    val squash: Float, val wobble: Float, val rebound: Float,
+    /** The breath before gems fall against the tier's, the beat after they land, and the held instant after a blast. */
+    val breath: Float, val beat: Float, val stop: Float,
+    /** Sparks and jolts against the tier's, how far a jolt zooms, and how much of one each cascade step adds. */
+    val sparks: Float, val punch: Float, val zoom: Float, val chain: Float,
+    /** Twinkles per gem of a deep cascade, how proudly a special is forged, and how far a hint leans. */
+    val twinkles: Int, val forge: Float, val flare: Float, val lean: Float)
+
+/**
  * Plays an engine action back from its [CrystalFxEvent] list. The engine already holds the result:
  * this starts from the board before it and applies each event when its moment comes, so the picture
  * is always one the rules went through. Storage is allocated up front, one [run] loop drives it
@@ -197,6 +241,9 @@ class CrystalFxController(private val feedback: GameFeedback) {
         private set
     var callout by mutableStateOf<Callout?>(null)
         private set
+    /** The once-in-a-run banner. Unlike [callout] it outlives the playback that raised it, so a quick next swap cannot wipe it. */
+    var cheer by mutableStateOf<Callout?>(null)
+        private set
     var density = CrystalFxDensity.RICH
         private set
     /** When the last gem lands, and when the last light fades. */
@@ -206,6 +253,8 @@ class CrystalFxController(private val feedback: GameFeedback) {
         private set
     /** The board on screen is final, so a finger may act on what it sees. */
     val settled get() = clockMs < 0f || clockMs >= settleMs
+    /** What is drawn is not the engine's board yet. Landed gems that still wobble do not count. Read it in draw lambdas only. */
+    val moving get() = boardMs >= 0f && (boardMs < settleMs || refusedFrom >= 0)
 
     // The standing board. A hue of -1 is a gap.
     internal val hue = ByteArray(64)
@@ -216,7 +265,19 @@ class CrystalFxController(private val feedback: GameFeedback) {
     internal val moveAt = FloatArray(64)
     internal val moveMs = FloatArray(64)
     internal val forgedAt = FloatArray(64)
+    /** When each gem was last stopped short, how hard, and whether it came from the side. It wobbles from then on. */
+    internal val joltAt = FloatArray(64)
+    internal val joltBy = FloatArray(64)
+    internal val joltAcross = BooleanArray(64)
     internal var falling = false
+        private set
+    /** The two gems of a swap while they trade places, or -1. [swapTo] was under the finger and passes in front. */
+    internal var swapFrom = -1
+        private set
+    internal var swapTo = -1
+        private set
+    /** Nobody has pulled the pair yet, so it draws back a little before it goes. */
+    internal var windUp = false
         private set
     // Gems on their way out. They stand until their moment, then burst.
     internal val goneHue = ByteArray(64)
@@ -226,6 +287,8 @@ class CrystalFxController(private val feedback: GameFeedback) {
     internal val lights = LightPool()
     internal var tier = tiers[density.ordinal]
         private set
+    internal var juice = juices[JuiceLevel.LIVELY.ordinal]
+        private set
     internal var flashAt = -1f
         private set
     /** Cells of a refused swap, or -1. */
@@ -233,12 +296,21 @@ class CrystalFxController(private val feedback: GameFeedback) {
         private set
     internal var refusedTo = -1
         private set
+    /** The two gems an idle hint points at, or -1. */
+    internal var hintFrom = -1
+        private set
+    internal var hintTo = -1
+        private set
 
     private var events = emptyList<CrystalFxEvent>()
     private var at = FloatArray(64)
     private var next = 0
     private var over = false
     private var landed = true
+    /** Until then the gems are drawn from here. A little longer than they move, for the wobble. */
+    private var boardUntil = 0f
+    /** The score to cheer once the board has landed, or zero. */
+    private var record = 0L
     private var rate = 1f
     private var hurried = false
     private var punchAt = -1f
@@ -254,6 +326,8 @@ class CrystalFxController(private val feedback: GameFeedback) {
         rest()
         shards.rebase(carried)
         lights.rebase(carried)
+        for (i in 0..63) joltAt[i] -= carried
+        cheer = cheer?.let { if (carried < it.atMs + it.lifeMs) it.copy(atMs = it.atMs - carried) else null }
         for (i in 0..63) {
             hue[i] = board.color(i).toByte()
             kind[i] = board.special(i).ordinal.toByte()
@@ -262,11 +336,13 @@ class CrystalFxController(private val feedback: GameFeedback) {
 
     /**
      * Starts the playback of [events]. [lead] is how much of the swap the finger has already done,
-     * so a swiped gem continues from under it.
+     * so a swiped gem continues from under it. [record] is a score that has just become the best there
+     * ever was, or zero. It is cheered when the board lands, after the cascades have had their say.
      */
-    fun play(level: CrystalFxDensity, events: List<CrystalFxEvent>, over: Boolean, lead: Float = 0f) {
-        density = level
-        tier = tiers[level.ordinal]
+    fun play(level: CrystalFxDensity, events: List<CrystalFxEvent>, over: Boolean, lead: Float = 0f,
+        juiciness: JuiceLevel = JuiceLevel.LIVELY, record: Long = 0L) {
+        tune(level, juiciness)
+        if (record > 0) this.record = record
         if (level == CrystalFxDensity.OFF) {
             shards.clear()
             lights.clear()
@@ -274,26 +350,54 @@ class CrystalFxController(private val feedback: GameFeedback) {
         this.events = events
         this.over = over
         settleMs = schedule(events)
-        durationMs = settleMs + tier.tail
+        boardUntil = settleMs + juice.rebound
+        durationMs = max(settleMs + max(tier.tail, juice.rebound), cheer?.let { it.atMs + it.lifeMs } ?: 0f)
         rate = max(1f, settleMs / MAX_SETTLE_MS)
         landed = false
         begin(lead)
     }
 
-    /** The two gems lunge at each other, find no match and spring back. */
-    fun refuse(level: CrystalFxDensity, from: Int, to: Int) {
+    /** OFF is for people who want none of it, so there the gems stay stiff whatever the juice. */
+    private fun tune(level: CrystalFxDensity, juiciness: JuiceLevel) {
         density = level
         tier = tiers[level.ordinal]
+        juice = juices[if (level == CrystalFxDensity.OFF) 0 else juiciness.ordinal]
+    }
+
+    /** The two gems lunge at each other, find no match and spring back. */
+    fun refuse(level: CrystalFxDensity, from: Int, to: Int, juiciness: JuiceLevel = JuiceLevel.LIVELY) {
+        tune(level, juiciness)
         refusedFrom = from
         refusedTo = to
         settleMs = 0f
-        durationMs = REFUSE_MS
+        boardUntil = REFUSE_MS
+        durationMs = max(REFUSE_MS, cheer?.let { it.atMs + it.lifeMs } ?: 0f)
         feedback.play(Sfx.CRYSTAL_INVALID)
         feedback.play(Haptic.DENIED)
         begin(0f)
     }
 
+    /**
+     * Points at two gems that may trade places: one shimmer, and then the board is still again. The
+     * player asked for it by its own setting, so every density shows it. The board stays playable throughout.
+     */
+    fun hint(level: CrystalFxDensity, from: Int, to: Int, juiciness: JuiceLevel = JuiceLevel.LIVELY) {
+        tune(level, juiciness)
+        hintFrom = from
+        hintTo = to
+        settleMs = 0f
+        boardUntil = HINT_MS
+        durationMs = HINT_MS
+        begin(0f)
+    }
+
+    /** The player is back, so nothing needs pointing out any more. */
+    fun endHint() {
+        if (hintFrom >= 0) cancel()
+    }
+
     private fun begin(lead: Float) {
+        windUp = lead <= 0f
         // Position zero is drawn and heard at once, not a frame after the finger lets go.
         clockMs = 0f
         boardMs = 0f
@@ -331,7 +435,7 @@ class CrystalFxController(private val feedback: GameFeedback) {
                 shards.step(elapsed, delta)
                 lights.expire(elapsed)
                 clockMs = elapsed
-                boardMs = if (landed && refusedFrom < 0) -1f else elapsed
+                boardMs = if (landed && elapsed >= boardUntil) -1f else elapsed
             }
         }
         try {
@@ -360,10 +464,21 @@ class CrystalFxController(private val feedback: GameFeedback) {
         stop()
     }
 
+    /** How much longer than the fall a last board deserves to be seen, because a cheer comes after it. */
+    val encoreMs get() = if (record > 0 && density != CrystalFxDensity.OFF) CHEER_MS * .6f else 0f
+
+    /** The run is over some other way, and its results will tell of the record. */
+    fun dropRecord() {
+        record = 0
+    }
+
     private fun stop() {
         rest()
         shards.clear()
         lights.clear()
+        joltBy.fill(0f)
+        cheer = null
+        record = 0
         clockMs = -1f
         boardMs = -1f
     }
@@ -373,9 +488,14 @@ class CrystalFxController(private val feedback: GameFeedback) {
         next = 0
         settleMs = 0f
         durationMs = 0f
+        boardUntil = 0f
         landed = true
         over = false
         falling = false
+        swapFrom = -1
+        swapTo = -1
+        hintFrom = -1
+        hintTo = -1
         rate = 1f
         hurried = false
         refusedFrom = -1
@@ -407,20 +527,24 @@ class CrystalFxController(private val feedback: GameFeedback) {
         if (at.size < events.size) at = FloatArray(events.size * 2)
         var step = 0f
         var last = 0f
+        var held = 0f
         for (i in events.indices) {
             val e = events[i]
             val quick = quicken(e.depth)
             when (e) {
                 is CrystalFxEvent.Swap -> {
                     at[i] = 0f
-                    step = tier.swap
+                    step = tier.swap * juice.swap
                     last = step
                 }
                 is CrystalFxEvent.GravityDrop -> {
-                    at[i] = last + tier.lead * quick
+                    at[i] = last + (tier.lead * juice.breath + held) * quick
+                    held = 0f
                     var longest = 0f
                     for (cell in 0..63) longest = max(longest, fallMs(cell / 8 - e.fromRow(cell), e.depth))
                     step = at[i] + longest
+                    // Gems that burst on the frame they land were never seen to land.
+                    if (i < events.lastIndex) step += juice.beat * quick
                     last = step
                 }
                 is CrystalFxEvent.BoardShuffle -> {
@@ -437,6 +561,7 @@ class CrystalFxController(private val feedback: GameFeedback) {
                         rest = rest and (rest - 1uL)
                     }
                     if (e is CrystalFxEvent.SpecialSpawn) last = max(last, t + if (events[0] is CrystalFxEvent.AbilityUsed) FORGE_MS else 0f)
+                    if (e is CrystalFxEvent.NovaDetonate || e is CrystalFxEvent.PrismZap || e is CrystalFxEvent.MegaCombo) held = juice.stop
                     // What a combo sets off waits until the combo itself has been seen.
                     if (e is CrystalFxEvent.MegaCombo) step += tier.show
                 }
@@ -476,10 +601,24 @@ class CrystalFxController(private val feedback: GameFeedback) {
         landed = true
         moveMs.fill(0f)
         falling = false
-        if (over) {
+        // A run that ends on a new best ends in triumph. One fanfare, and no dirge on top of it.
+        if (record > 0) celebrate(now)
+        else if (over) {
             feedback.play(Sfx.GAME_OVER)
             feedback.play(Haptic.GAME_OVER)
         }
+    }
+
+    private fun celebrate(now: Float) {
+        val score = record
+        record = 0
+        feedback.play(Sfx.NEW_BEST)
+        feedback.play(Haptic.COMBO)
+        if (density == CrystalFxDensity.OFF) return
+        callout = null
+        cheer = Callout("NEW BEST!", grouped(score), CHEER_ROW, true, CalloutTone.GOLD, now, CHEER_MS)
+        shards.shower((SHOWER[density.ordinal] * juice.sparks).roundToInt(), 8, now)
+        durationMs = max(durationMs, now + max(CHEER_MS, ShardPool.SHOWER_MS))
     }
 
     private fun apply(e: CrystalFxEvent, now: Float) {
@@ -493,8 +632,13 @@ class CrystalFxController(private val feedback: GameFeedback) {
                 kind[e.to] = k
                 val dx = (e.to % 8 - e.from % 8).toFloat()
                 val dy = (e.to / 8 - e.from / 8).toFloat()
-                move(e.to, -dx, -dy, now, tier.swap)
-                move(e.from, dx, dy, now, tier.swap)
+                val length = tier.swap * juice.swap
+                move(e.to, -dx, -dy, now, length)
+                move(e.from, dx, dy, now, length)
+                jolt(e.to, juice.squash * .7f, now + length, dy == 0f)
+                jolt(e.from, juice.squash * .7f, now + length, dy == 0f)
+                swapTo = e.to
+                swapFrom = e.from
                 sound(Sfx.CRYSTAL_SWAP, Haptic.GRID_TICK, now)
             }
             is CrystalFxEvent.AbilityUsed -> {
@@ -505,14 +649,16 @@ class CrystalFxController(private val feedback: GameFeedback) {
             is CrystalFxEvent.MatchPop -> {
                 sound(Sfx.cascade(e.depth), if (e.depth >= 3) Haptic.COMBO else Haptic.CLEAR, now)
                 announceCascade(e, now)
+                if (e.depth > 1) escalate(e, now)
                 depart(e, now)
             }
             is CrystalFxEvent.SpecialSpawn -> {
                 hue[e.cell] = e.color.ordinal.toByte()
                 kind[e.cell] = e.special.ordinal.toByte()
                 forgedAt[e.cell] = now
-                light(LightPool.FORGE, e.cell, e.color.ordinal, now, 300f)
-                burst(e.cell, e.color.ordinal, now + 60f, tier.perGem, 3.4f, true)
+                jolt(e.cell, juice.squash * .8f, now + FORGE_MS * .6f, false)
+                light(LightPool.FORGE, e.cell, e.color.ordinal, now, 300f + 260f * juice.flare)
+                burst(e.cell, e.color.ordinal, now + 60f, sparks(tier.perGem), 3.4f, true)
             }
             is CrystalFxEvent.BeamFire -> {
                 sound(Sfx.CRYSTAL_BEAM, Haptic.CLEAR, now)
@@ -533,24 +679,32 @@ class CrystalFxController(private val feedback: GameFeedback) {
             is CrystalFxEvent.MegaCombo -> combo(e, now)
             is CrystalFxEvent.GravityDrop -> {
                 falling = true
+                swapTo = -1
+                swapFrom = -1
                 for (i in 0..63) {
                     val rows = i / 8 - e.fromRow(i)
                     hue[i] = e.color(i).ordinal.toByte()
                     kind[i] = e.special(i).ordinal.toByte()
                     if (rows > 0) {
-                        move(i, 0f, -rows.toFloat(), now, fallMs(rows, e.depth))
+                        val length = fallMs(rows, e.depth)
+                        move(i, 0f, -rows.toFloat(), now, length)
+                        // One row is a nudge. From five up it is a drop, and lands like one.
+                        jolt(i, juice.squash * (.6f + .1f * min(4, rows - 1)), now + length, false)
                         forgedAt[i] = NEVER
                     }
                 }
             }
             is CrystalFxEvent.BoardShuffle -> {
                 falling = false
+                swapTo = -1
+                swapFrom = -1
                 sound(Sfx.CRYSTAL_SHUFFLE, Haptic.COMBO, now)
                 for (i in 0..63) {
                     val from = e.fromCell(i)
                     hue[i] = e.color(i).ordinal.toByte()
                     kind[i] = e.special(i).ordinal.toByte()
                     move(i, (from % 8 - i % 8).toFloat(), (from / 8 - i / 8).toFloat(), now, tier.shuffle)
+                    jolt(i, juice.squash * .6f, now + tier.shuffle, false)
                 }
                 announce(Callout("NO SWAPS LEFT", "SHUFFLING", 4f, false, CalloutTone.PLAIN, now, 760f))
             }
@@ -583,11 +737,26 @@ class CrystalFxController(private val feedback: GameFeedback) {
         depart(e, now)
     }
 
+    /** Every step of a chain lands a little harder than the one before, and throws a little more light. */
+    private fun escalate(e: CrystalFxEvent.MatchPop, now: Float) {
+        if (juice.chain > 0f) kick(now, min(1f, juice.chain * (e.depth - 1)))
+        val each = min(3, juice.twinkles + (e.depth - 3) / 2)
+        if (each <= 0 || e.depth == 2 && juice.twinkles < 2 || density < CrystalFxDensity.RICH) return
+        var rest = e.cells
+        while (rest != 0uL) {
+            val i = rest.countTrailingZeroBits()
+            rest = rest and (rest - 1uL)
+            burst(i, hueAt(i), now + 40f, each, 2.6f, true)
+        }
+    }
+
+    private fun sparks(n: Int) = if (n == 0) 0 else max(1, (n * juice.sparks).roundToInt())
+
     /** Lifts every gem [e] destroyed off the board and gives each its moment to burst. */
     private fun depart(e: CrystalFxEvent, now: Float) {
         val quick = quicken(e.depth)
         val crowd = e.cleared.countOneBits()
-        val each = if (crowd > 12) max(1, tier.perGem / 2) else tier.perGem
+        val each = sparks(if (crowd > 12) max(1, tier.perGem / 2) else tier.perGem)
         val speed = if (e is CrystalFxEvent.MatchPop) 5.4f else 8f
         // Stride through the board so an exhausted pool still covers the whole blast.
         for (n in 0..63) {
@@ -610,6 +779,30 @@ class CrystalFxController(private val feedback: GameFeedback) {
         fromY[cell] = dy
         moveAt[cell] = now
         moveMs[cell] = length
+    }
+
+    /**
+     * How far the gem in [cell] is squashed, as a share of its size: below zero while it stretches into
+     * its fall, up to its full jolt as it hits, and a few swings later nothing. Zero for ever in CALM.
+     */
+    internal fun squash(cell: Int, now: Float): Float {
+        val strength = joltBy[cell]
+        if (strength == 0f) return 0f
+        val age = now - joltAt[cell]
+        if (age >= juice.rebound) return 0f
+        if (age < 0f) {
+            // Only a fall stretches. The rest of what jolts a gem arrives without a warning.
+            if (!falling || moveMs[cell] <= 0f || fromY[cell] == 0f) return 0f
+            return -STRETCH * strength * ((now - moveAt[cell]) / moveMs[cell]).coerceIn(0f, 1f)
+        }
+        val t = age / juice.rebound
+        return strength * exp(-1.2f * t) * (1 - t) * sin(2 * PI.toFloat() * age / juice.wobble - .36f)
+    }
+
+    private fun jolt(cell: Int, strength: Float, now: Float, across: Boolean) {
+        joltBy[cell] = strength
+        joltAt[cell] = now
+        joltAcross[cell] = across
     }
 
     private fun burst(cell: Int, hue: Int, now: Float, n: Int, speed: Float, twinkling: Boolean) {
@@ -637,8 +830,15 @@ class CrystalFxController(private val feedback: GameFeedback) {
     fun shake(now: Float, vertical: Boolean): Float {
         val age = now - punchAt
         if (punchAt < 0f || now < 0f || age !in 0f..260f) return 0f
-        val swing = tier.punch * punch * exp(-age / 65f)
+        val swing = tier.punch * punch * juice.punch * exp(-age / 65f)
         return if (vertical) swing * cos(age * .085f) else swing * .6f * sin(age * .11f)
+    }
+
+    /** The same impact towards the player: the gems jump at the glass and fall back. 1 at rest. */
+    fun zoom(now: Float): Float {
+        val age = now - punchAt
+        if (punchAt < 0f || now < 0f || tier.punch == 0f || age !in 0f..260f) return 1f
+        return 1 + juice.zoom * punch * exp(-age / 80f) * (1 - age / 260f)
     }
 
     private fun announceCascade(e: CrystalFxEvent.MatchPop, now: Float) {
@@ -648,7 +848,10 @@ class CrystalFxController(private val feedback: GameFeedback) {
         var points = 0L
         for (i in events.indices) if (events[i].depth == e.depth) points += events[i].points
         if (e.depth == 2) calloutRow = e.cells.countTrailingZeroBits() / 8 + .5f
-        announce(Callout("${e.depth}× CASCADE", "+$points", calloutRow, density == CrystalFxDensity.HYPER && e.depth >= 4,
+        // A cheer from the swap before may still hang over the upper rows.
+        if (cheer != null) calloutRow = max(calloutRow, CHEER_ROW + 2.4f)
+        val big = e.depth >= 4 && (density == CrystalFxDensity.HYPER || density == CrystalFxDensity.RICH && juice.twinkles > 1)
+        announce(Callout("${e.depth}× CASCADE", "+$points", calloutRow, big,
             if (e.depth >= 4) CalloutTone.GOLD else CalloutTone.PLAIN, now, 640f))
     }
 
@@ -667,6 +870,23 @@ class CrystalFxController(private val feedback: GameFeedback) {
         private const val QUEUE_MS = 170f
         private const val HURRY = 2.2f
         private const val NEVER = -10_000f
+        /** The sine of the .36 the wobble starts from, so that a stretched gem flows into its squash. */
+        private const val STRETCH = .352f
+        /** High on the board: clear of the thumb, and of the gems it is about to go for. */
+        private const val CHEER_ROW = 1.7f
+        private const val CHEER_MS = 1250f
+        /** Twinkles in a new best's shower, by density. */
+        private val SHOWER = intArrayOf(0, 14, 34, 54)
+
+        /** Indexed by [JuiceLevel]. */
+        internal val juices = arrayOf(
+            CrystalJuice(swap = 1f, spring = 0f, arc = 0f, squash = 0f, wobble = 1f, rebound = 0f, breath = .8f, beat = 0f, stop = 0f,
+                sparks = .6f, punch = .55f, zoom = 0f, chain = 0f, twinkles = 0, forge = .28f, flare = 0f, lean = .07f),
+            CrystalJuice(swap = 1.15f, spring = 1.6f, arc = .04f, squash = .2f, wobble = 150f, rebound = 170f, breath = 1f, beat = 26f, stop = 16f,
+                sparks = 1f, punch = 1f, zoom = .01f, chain = .12f, twinkles = 1, forge = .42f, flare = .45f, lean = .11f),
+            CrystalJuice(swap = 1.5f, spring = 2.6f, arc = .14f, squash = .34f, wobble = 185f, rebound = 280f, breath = 1.1f, beat = 48f, stop = 34f,
+                sparks = 1.6f, punch = 1.5f, zoom = .024f, chain = .2f, twinkles = 2, forge = .62f, flare = 1f, lean = .15f)
+        )
 
         /** Indexed by [CrystalFxDensity]. */
         internal val tiers = arrayOf(

@@ -25,6 +25,7 @@ import kotlin.math.sin
 class CrystalInk(palette: Palette, cell: Float) {
     val hair = Stroke(cell * .035f)
     val thin = Stroke(cell * .06f)
+    val edge = Stroke(cell * .08f)
     val ring = Stroke(cell * .12f)
     val wide = Stroke(cell * .3f)
     /** A ring gets thinner as it spreads and stays bright. Fading a broad one only muddies the well. */
@@ -33,6 +34,8 @@ class CrystalInk(palette: Palette, cell: Float) {
     /** Every hue of the theme around a hot centre. */
     val spectrum = Brush.radialGradient(listOf(palette.specular) + palette.crystals + palette.crystals.first().copy(alpha = 0f),
         center = Offset(cell * 4, cell * 4), radius = cell * 6.2f)
+    /** What a hint is drawn with. It has to be seen on the bare floor of every theme, pale ones included. */
+    val pointer = palette.legible(palette.accent, palette.cell)
 }
 
 private fun unit(now: Float, start: Float, length: Float) = ((now - start) / length).coerceIn(0f, 1f)
@@ -42,36 +45,113 @@ private fun smooth(t: Float) = t * t * (3 - 2 * t)
 /** Accelerates like a dropped stone and settles with one small give at the end. */
 private fun fall(t: Float): Float = if (t < .84f) (t / .84f).let { it * it } else 1 - .035f * sin((t - .84f) / .16f * PI.toFloat())
 
-/** The gems of one frame. New ones enter from behind the top edge of the board. */
-fun DrawScope.drawMotion(fx: CrystalFxController, now: Float, art: CrystalArt, ink: CrystalInk, g: CrystalGeometry) {
+/** Overshoots by about a tenth for a [give] of 1.7, and comes to rest exactly on the mark. */
+private fun spring(t: Float, give: Float): Float = (t - 1).let { 1 + it * it * ((give + 1) * it + give) }
+
+/** How much of a swap is done. A tapped pair first draws back, as an arm does before it throws. */
+internal fun swapped(t: Float, give: Float, windUp: Boolean): Float = when {
+    give == 0f -> smooth(t)
+    !windUp -> spring(t, give)
+    t < WIND_UP -> -.045f * give * sin(t / WIND_UP * PI.toFloat())
+    else -> spring((t - WIND_UP) / (1 - WIND_UP), give)
+}
+
+private const val WIND_UP = .24f
+
+/**
+ * The gems of one frame. New ones enter from behind the top edge of the board. A gem that is [held]
+ * belongs to the finger as soon as the board has landed, even if it still wobbles.
+ */
+fun DrawScope.drawMotion(fx: CrystalFxController, now: Float, art: CrystalArt, ink: CrystalInk, g: CrystalGeometry, held: Int = -1) {
+    // A springy swap at the rim may lean over the frame, and a hint's ring may leave it. Falling gems must stay behind it.
+    val rim = if (fx.hintFrom >= 0) g.cell else g.boardLeft - g.wellLeft
     withTransform({
         translate(g.boardLeft, g.boardTop)
-        clipRect(0f, 0f, g.board, g.board)
+        clipRect(-rim, if (fx.falling) 0f else -rim, g.board + rim, g.board + rim)
     }) {
         val cell = g.cell
         if (fx.flashAt >= 0f && fx.density >= CrystalFxDensity.RICH) flash(fx, now, ink, g)
         if (fx.refusedFrom >= 0) return@withTransform refusal(fx, now, art, cell)
+        if (fx.hintFrom >= 0) return@withTransform pointer(fx, now, art, ink, cell)
         for (i in 0..63) if (fx.goneHue[i] >= 0) departure(fx, now, art, i)
-        for (i in 0..63) {
-            val hue = fx.hue[i].toInt()
-            if (hue < 0) continue
-            val length = fx.moveMs[i]
-            val t = if (length <= 0f) 1f else unit(now, fx.moveAt[i], length)
-            val left = if (t >= 1f) 0f else 1 - if (fx.falling && fx.fromX[i] == 0f) fall(t) else smooth(t)
-            val age = now - fx.forgedAt[i]
-            if (age < 0f) {
-                // Turned by a prism but not lit yet: still the plain stone it was.
-                with(art) { drawGem((i % 8) * cell, (i / 8) * cell, hue) }
-                continue
-            }
-            // A forged special strikes in oversized and settles. OFF skips the ceremony.
-            val grown = if (fx.tier.wave == 0f || age >= CrystalFxController.FORGE_MS) 1f
-                else 1f + .42f * (1 - age / CrystalFxController.FORGE_MS).let { it * it }
-            with(art) {
-                drawGem((i % 8 + fx.fromX[i] * left) * cell, (i / 8 + fx.fromY[i] * left) * cell, hue,
-                    specials[fx.kind[i].toInt()], grown)
-            }
+        val front = fx.swapTo
+        val taken = if (now >= fx.settleMs) held else -1
+        for (i in 0..63) if (i != front && i != taken) standing(fx, now, art, i)
+        if (front >= 0 && front != taken) standing(fx, now, art, front)
+    }
+}
+
+private fun DrawScope.standing(fx: CrystalFxController, now: Float, art: CrystalArt, i: Int) {
+    val hue = fx.hue[i].toInt()
+    if (hue < 0) return
+    val cell = art.cell
+    val age = now - fx.forgedAt[i]
+    if (age < 0f) {
+        // Turned by a prism but not lit yet: still the plain stone it was.
+        with(art) { drawGem((i % 8) * cell, (i / 8) * cell, hue) }
+        return
+    }
+    val juice = fx.juice
+    val length = fx.moveMs[i]
+    val t = if (length <= 0f) 1f else unit(now, fx.moveAt[i], length)
+    val dx = fx.fromX[i]
+    val dy = fx.fromY[i]
+    var x = 0f
+    var y = 0f
+    // A forged special strikes in oversized and settles. OFF skips the ceremony.
+    var scale = if (fx.tier.wave == 0f || age >= CrystalFxController.FORGE_MS) 1f
+        else 1f + juice.forge * (1 - age / CrystalFxController.FORGE_MS).let { it * it }
+    var gleam = -1f
+    if (t < 1f) {
+        val way = if (i == fx.swapTo) 1f else if (i == fx.swapFrom) -1f else 0f
+        if (way != 0f) {
+            val left = 1 - swapped(t, juice.spring, fx.windUp)
+            // The pair bows out around each other, and the one the finger sent passes closer to the eye.
+            val bow = juice.arc * way * sin(t * PI.toFloat())
+            x = dx * left + (if (dy != 0f) bow else 0f)
+            y = dy * left - (if (dx != 0f) bow else 0f)
+            scale += .8f * bow
+            if (juice.arc >= .1f && fx.density != CrystalFxDensity.OFF) gleam = t
+        } else {
+            val done = if (!fx.falling || dx != 0f) smooth(t) else if (juice.squash == 0f) fall(t) else t * t
+            x = dx * (1 - done)
+            y = dy * (1 - done)
         }
+    }
+    with(art) {
+        drawGem((i % 8 + x) * cell, (i / 8 + y) * cell, hue, specials[fx.kind[i].toInt()], scale, 1f, fx.squash(i, now),
+            fx.joltAcross[i], gleam)
+    }
+}
+
+/**
+ * The idle hint: a pool of light under two gems that may trade places. They lean towards each other
+ * twice while a glint crosses both, and then the board is as still as before.
+ */
+private fun DrawScope.pointer(fx: CrystalFxController, now: Float, art: CrystalArt, ink: CrystalInk, cell: Float) {
+    val a = min(fx.hintFrom, fx.hintTo)
+    val b = max(fx.hintFrom, fx.hintTo)
+    val t = unit(now, 0f, HINT_MS)
+    val glow = hintGlow(t)
+    val across = b - a == 1
+    val at = Offset(a % 8 * cell, a / 8 * cell)
+    val size = Size(if (across) cell * 2 else cell, if (across) cell else cell * 2)
+    val beat = (t * 2) % 1f
+    if (glow > 0f) {
+        drawRoundRect(ink.pointer, at, size, CornerRadius(cell * .3f), alpha = .34f * glow)
+        drawRoundRect(ink.pointer, at, size, CornerRadius(cell * .3f), ink.edge, alpha = glow)
+    }
+    val lean = fx.juice.lean * (.5f - .5f * cos(4 * PI.toFloat() * t)) * min(1f, glow * 1.4f)
+    for (i in 0..63) if (i != a && i != b) with(art) { drawGem(i % 8 * cell, i / 8 * cell, fx.hue[i].toInt(), specials[fx.kind[i].toInt()]) }
+    // The ring that leaves the pair crosses the gems around it, or they would hide it.
+    val out = cell * .34f * easeOut(beat)
+    if (glow > 0f) drawRoundRect(ink.pointer, Offset(at.x - out, at.y - out), Size(size.width + 2 * out, size.height + 2 * out),
+        CornerRadius(cell * .3f + out), ink.thin, alpha = .8f * glow * (1 - beat))
+    with(art) {
+        drawGem((a % 8 + if (across) lean else 0f) * cell, (a / 8 + if (across) 0f else lean) * cell, fx.hue[a].toInt(),
+            specials[fx.kind[a].toInt()], 1 + .08f * glow, gleam = beat)
+        drawGem((b % 8 - if (across) lean else 0f) * cell, (b / 8 - if (across) 0f else lean) * cell, fx.hue[b].toInt(),
+            specials[fx.kind[b].toInt()], 1 + .08f * glow, gleam = beat)
     }
 }
 
@@ -109,6 +189,7 @@ fun DrawScope.drawLight(fx: CrystalFxController, now: Float, art: CrystalArt, in
     if (fx.density == CrystalFxDensity.OFF) return
     val p = art.palette
     val cell = g.cell
+    fx.cheer?.let { gild(now - it.atMs, it.lifeMs, p, ink, g) }
     withTransform({
         translate(g.boardLeft, g.boardTop)
         clipRect(0f, 0f, g.board, g.board)
@@ -127,7 +208,7 @@ fun DrawScope.drawLight(fx: CrystalFxController, now: Float, art: CrystalArt, in
                 LightPool.BEAM_V -> laser(false, x, y, age, t, 1f, hue, p, cell, g.board, fx.density)
                 LightPool.NOVA -> shockwave(x, y, t, 1.75f, p, ink, cell, fx.density)
                 LightPool.ARCS -> arcs(lights.targets[n].toULong(), x, y, age, t, hue, p, ink, cell, fx.density)
-                LightPool.FORGE -> forge(x, y, t, hue, p, ink, cell)
+                LightPool.FORGE -> forge(x, y, t, hue, fx.juice.flare, p, ink, cell)
                 LightPool.STRIKE -> strike(x, y, t, p, ink, cell)
                 LightPool.CLEAVE -> {
                     laser(true, x, y, age, t, 1.55f, hue, p, cell, g.board, fx.density)
@@ -151,6 +232,17 @@ fun DrawScope.drawLight(fx: CrystalFxController, now: Float, art: CrystalArt, in
         }
         splinters(fx.shards, now, art, cell)
     }
+}
+
+/** The frame around the gems turns to gold for as long as a new best is cheered. It covers none of them. */
+private fun DrawScope.gild(age: Float, life: Float, p: Palette, ink: CrystalInk, g: CrystalGeometry) {
+    if (age <= 0f || age >= life) return
+    val alpha = min(1f, age / 90f) * (1 - unit(age, life * .55f, life * .45f))
+    val frame = (g.boardLeft - g.wellLeft) / 2
+    val at = Offset(g.wellLeft + frame, g.wellTop + frame)
+    val size = Size(g.board + 2 * frame, g.board + 2 * frame)
+    drawRoundRect(p.ember, at, size, CornerRadius(g.cell * .24f), ink.ring, .45f * alpha)
+    drawRoundRect(p.nova, at, size, CornerRadius(g.cell * .24f), ink.thin, alpha)
 }
 
 /** A quiet ring where a gem was. The higher tiers add the hot instant of the break. */
@@ -331,14 +423,16 @@ private fun DrawScope.bolt(x0: Float, y0: Float, x1: Float, y1: Float, id: Int, 
 
 private const val BOLT = 5
 
-/** Light closes in on the new special, then flashes off it. */
-private fun DrawScope.forge(x: Float, y: Float, t: Float, hue: Int, p: Palette, ink: CrystalInk, cell: Float) {
+/** Light closes in on the new special, then flashes off it. The prouder the [flare], the longer its rays. */
+private fun DrawScope.forge(x: Float, y: Float, t: Float, hue: Int, flare: Float, p: Palette, ink: CrystalInk, cell: Float) {
     val center = Offset(x, y)
     if (t < .4f) drawCircle(p.crystalGlows[hue], cell * (1.05f - 1.5f * t), center, t / .4f, ink.thin)
     val burst = unit(t, .3f, .7f)
     if (burst > 0f) {
         drawCircle(p.core(p.crystals[hue]), cell * (.35f + .4f * easeOut(burst)), center, .8f * (1 - burst), ink.thin)
         drawCircle(p.specular, cell * .5f, center, .45f * (1 - burst) * (1 - burst))
+        // Rays alone. The hot heart of a combo's star is a dark disc on a light theme, and would sit on the very gem it is for.
+        if (flare > 0f) star(x, y, burst, p, cell * (.45f + .4f * flare), hot = false)
     }
 }
 
@@ -356,10 +450,10 @@ private fun DrawScope.strike(x: Float, y: Float, t: Float, p: Palette, ink: Crys
 }
 
 /** A lens star at the heart of a combo. */
-private fun DrawScope.star(x: Float, y: Float, t: Float, p: Palette, cell: Float) {
+private fun DrawScope.star(x: Float, y: Float, t: Float, p: Palette, cell: Float, hot: Boolean = true) {
     val fade = 1 - t
     val long = cell * 1.5f * (1 - .5f * t)
-    drawCircle(p.core(p.nova), cell * .55f * fade, Offset(x, y), .95f * fade)
+    if (hot) drawCircle(p.core(p.nova), cell * .55f * fade, Offset(x, y), .95f * fade)
     for (i in 0..1) {
         val a = PI.toFloat() / 4 + i * PI.toFloat() / 2
         drawLine(p.core(p.nova), Offset(x - cos(a) * long, y - sin(a) * long), Offset(x + cos(a) * long, y + sin(a) * long), cell * .07f,
@@ -394,6 +488,7 @@ private fun DrawScope.splinters(pool: ShardPool, now: Float, art: CrystalArt, ce
         val t = (now - pool.bornMs[i]) / pool.lifeMs[i]
         if (t < 0f || t >= 1f) continue
         val hue = pool.color[i]
+        val glow = if (hue >= 0) p.crystalGlows[hue] else if (hue == ShardPool.GOLD) p.nova else p.ember
         if (pool.twinkle[i]) {
             val size = pool.size[i] * sin(t * PI.toFloat())
             withTransform({
@@ -401,7 +496,7 @@ private fun DrawScope.splinters(pool: ShardPool, now: Float, art: CrystalArt, ce
                 rotate(pool.spin[i] * 60f, Offset.Zero)
                 scale(size, size, Offset.Zero)
             }) {
-                drawPath(art.sparkle, p.crystalGlows[hue], .9f)
+                drawPath(art.sparkle, glow, .9f)
                 drawCircle(p.specular, cell * .13f, Offset.Zero)
             }
         } else {

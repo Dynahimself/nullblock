@@ -24,6 +24,7 @@ import dev.dyna.nullblock.ui.GameSwitcher
 import dev.dyna.nullblock.ui.components.*
 import dev.dyna.nullblock.ui.stats.ExportFormat
 import dev.dyna.nullblock.ui.theme.LocalPalette
+import dev.dyna.nullblock.ui.theme.LocalTap
 import dev.dyna.nullblock.ui.theme.Type
 import dev.dyna.nullblock.ui.theme.palette
 import dev.dyna.nullblock.words.WordMode
@@ -40,6 +41,14 @@ fun SettingsScreen(repository: SettingsRepository, feedback: GameFeedback, game:
     val s by repository.settings.collectAsState()
     var tab by rememberSaveable { mutableStateOf(SettingsTab.THEME) }
     var confirming by remember { mutableStateOf(false) }
+    val tap = LocalTap.current
+    // Cards are not segments, so they are given their voice here. Picking what is already picked says nothing.
+    val pick = remember(repository, tap) {
+        { change: (AppSettings) -> AppSettings ->
+            with(repository.settings.value) { if (change(this) != this) tap() }
+            repository.update(change)
+        }
+    }
     var exported by rememberSaveable(game) { mutableStateOf(game) }
     // Each tab keeps its own place.
     val scrolls = SettingsTab.entries.map { rememberScrollState() }
@@ -50,10 +59,13 @@ fun SettingsScreen(repository: SettingsRepository, feedback: GameFeedback, game:
             Column(Modifier.weight(1f).clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)).verticalScroll(scrolls[tab.ordinal])
                 .padding(top = 4.dp, bottom = 18.dp), Arrangement.spacedBy(if (tab.framed) 10.dp else 18.dp)) {
                 when (tab) {
-                    SettingsTab.THEME -> ThemeTab(s, repository)
-                    SettingsTab.PIECES -> PiecesTab(s, repository)
-                    SettingsTab.FEEL -> FeelTab(s, repository, feedback)
-                    SettingsTab.DATA -> DataTab(exported, { exported = it }, onExport, onFairness) { confirming = true }
+                    SettingsTab.THEME -> ThemeTab(s, pick)
+                    SettingsTab.PIECES -> PiecesTab(s, repository, pick)
+                    SettingsTab.FEEL -> FeelTab(s, repository, feedback, tap)
+                    SettingsTab.DATA -> DataTab(exported, { exported = it }, onExport, {
+                        tap()
+                        onFairness()
+                    }) { confirming = true }
                 }
             }
         }
@@ -65,59 +77,59 @@ fun SettingsScreen(repository: SettingsRepository, feedback: GameFeedback, game:
 }
 
 @Composable
-private fun ThemeTab(s: AppSettings, repository: SettingsRepository) {
+private fun ThemeTab(s: AppSettings, pick: ((AppSettings) -> AppSettings) -> Unit) {
     val (bright, dark) = remember { AppTheme.entries.partition { it.palette.isLight } }
     val card: @Composable (AppTheme, Modifier) -> Unit = { theme, shape ->
-        ThemeCard(theme, theme.palette, s, theme == s.theme, { repository.update { it.copy(theme = theme) } }, shape)
+        ThemeCard(theme, theme.palette, s, theme == s.theme, { pick { it.copy(theme = theme) } }, shape)
     }
     Section("Cozy & Bright") { PickGrid(bright, 2, card = card) }
     Section("Dark & Arcade") { PickGrid(dark, 2, card = card) }
     Section("Board surface", "In all three games") {
         PickGrid(BoardSurface.entries, 3) { surface, shape ->
-            SurfaceCard(surface, s, surface == s.boardSurface, { repository.update { it.copy(boardSurface = surface) } }, shape)
+            SurfaceCard(surface, s, surface == s.boardSurface, { pick { it.copy(boardSurface = surface) } }, shape)
         }
     }
 }
 
 @Composable
-private fun PiecesTab(s: AppSettings, repository: SettingsRepository) {
+private fun PiecesTab(s: AppSettings, repository: SettingsRepository, pick: ((AppSettings) -> AppSettings) -> Unit) {
     Section("Block texture") {
         PickGrid(BlockStyle.entries, 4) { style, shape ->
-            BlockCard(style, style == s.blockStyle, { repository.update { it.copy(blockStyle = style) } }, shape)
+            BlockCard(style, style == s.blockStyle, { pick { it.copy(blockStyle = style) } }, shape)
         }
     }
     Section("Gem finish") {
         PickGrid(CrystalStyle.entries, 3) { style, shape ->
-            FinishCard(style, s.gemShapes, style == s.crystalStyle, { repository.update { it.copy(crystalStyle = style) } }, shape)
+            FinishCard(style, s.gemShapes, style == s.crystalStyle, { pick { it.copy(crystalStyle = style) } }, shape)
         }
     }
     Section("Your six gems") {
         GemCustomizer(s.gemShapes, s.crystalStyle, { set -> repository.update { it.copy(gemShapes = set.shapes) } }) { slot, shape ->
-            repository.update { it.withGemShape(slot, shape) }
+            pick { it.withGemShape(slot, shape) }
         }
     }
     Section("Letter tiles") {
         PickGrid(WordTileStyle.entries, 2) { style, shape ->
-            LetterCard(style, s, style == s.wordTiles, { repository.update { it.copy(wordTiles = style) } }, shape)
+            LetterCard(style, s, style == s.wordTiles, { pick { it.copy(wordTiles = style) } }, shape)
         }
     }
 }
 
 @Composable
-private fun FeelTab(s: AppSettings, repository: SettingsRepository, feedback: GameFeedback) {
+private fun FeelTab(s: AppSettings, repository: SettingsRepository, feedback: GameFeedback, tap: () -> Unit) {
     Group("Sound and touch") {
         Choice("Sound pack", SoundPack.entries, s.soundPack, { next ->
             repository.update { it.copy(soundPack = next) }
             feedback.preview(Sfx.CLEAR_3)
-        }) { it.title }
+        }, quiet = true) { it.title }
         Choice("Sound", AudioVolume.entries, s.audio, { next ->
             repository.update { it.copy(audio = next) }
             feedback.preview(Sfx.CLEAR_3)
-        }) { if (it == AudioVolume.MEDIUM) "Med" else it.title }
+        }, quiet = true) { if (it == AudioVolume.MEDIUM) "Med" else it.title }
         Choice("Haptics", HapticLevel.entries, s.haptics, { next ->
             repository.update { it.copy(haptics = next) }
             feedback.play(Haptic.CLEAR)
-        }) { it.title }
+        }, quiet = true) { it.title }
     }
     Group("Effects") {
         Choice("Block FX", FxIntensity.entries, s.fxIntensity, { next -> repository.update { it.copy(fxIntensity = next) } }) { it.title }
@@ -128,7 +140,7 @@ private fun FeelTab(s: AppSettings, repository: SettingsRepository, feedback: Ga
                 feedback.play(Sfx.cascade(next.ordinal * 2))
                 feedback.play(Haptic.CLEAR)
             }
-        }) { it.title }
+        }, quiet = true) { it.title }
         Choice("Word FX", WordFxDensity.entries, s.wordFx, { next ->
             repository.update { it.copy(wordFx = next) }
             // And a denser one here with a higher string.
@@ -136,10 +148,14 @@ private fun FeelTab(s: AppSettings, repository: SettingsRepository, feedback: Ga
                 feedback.play(Sfx.wordFind(next.ordinal * 2))
                 feedback.play(Haptic.CLEAR)
             }
-        }) { it.title }
+        }, quiet = true) { it.title }
     }
     Group("Little moments") {
-        Choice("Juice", JuiceLevel.entries, s.juice, { next -> repository.update { it.copy(juice = next) } }) { it.title }
+        // The new level answers for itself, so CALM is calm from its very first tap.
+        Choice("Juice", JuiceLevel.entries, s.juice, { next ->
+            repository.update { it.copy(juice = next) }
+            if (next != s.juice) tap()
+        }, quiet = true) { it.title }
         Choice("Swap hint", SwapHint.entries, s.swapHint, { next -> repository.update { it.copy(swapHint = next) } }) { it.label }
     }
     Group("Hands and HUD") {
@@ -207,10 +223,10 @@ private fun Group(title: String, content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun <T> Choice(name: String, options: List<T>, selected: T, onSelect: (T) -> Unit, label: (T) -> String) {
+private fun <T> Choice(name: String, options: List<T>, selected: T, onSelect: (T) -> Unit, quiet: Boolean = false, label: (T) -> String) {
     val p = LocalPalette.current
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(name, style = Type.body, color = p.subtext, modifier = Modifier.width(92.dp))
-        Segmented(options, selected, onSelect, Modifier.weight(1f), style = Type.strong, label = label)
+        Segmented(options, selected, onSelect, Modifier.weight(1f), style = Type.strong, quiet = quiet, label = label)
     }
 }

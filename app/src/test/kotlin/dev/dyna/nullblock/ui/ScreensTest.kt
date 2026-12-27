@@ -323,6 +323,80 @@ class ScreensTest : GraphTest() {
         }
     }
 
+    /** One soft pop for every choice that changes something, and none where a choice has a sound of its own. */
+    @Test fun controlsPopOnceAndOnlyWhenTheyMay() {
+        val feedback = RecordingFeedback()
+        val graph = testGraph("pops", feedback)
+        fun pops() = feedback.sounds.count { it == Sfx.UI_POP }
+        open(graph) {
+            fun Phone.pop(what: String, wanted: Int, tap: Phone.() -> Unit) {
+                val before = pops()
+                tap()
+                assertEquals(what, wanted, pops() - before)
+            }
+            /** Every kind of control there is, each used once. */
+            fun Phone.tour(each: Int) {
+                pop("a bottom tab", each) { click("TELEMETRY") }
+                pop("another game", each) { click("CRYSTAL") }
+                pop("and back", each) { click("BLOCK") }
+                pop("settings", each) { click("SETTINGS") }
+                pop("a theme", each) { click("Nord") }
+                pop("the same theme again", 0) { click("Nord") }
+                pop("a surface", each) { click("Checker") }
+                pop("a settings tab", each) { click("PIECES") }
+                pop("a texture", each) { click("Jelly") }
+                pop("a gem finish", each) { click("Candy") }
+                pop("a gem set", each) { click("Celestial") }
+                pop("a gem shape", each) { click("Paw") }
+                pop("letter tiles", each) { click("Soft tiles") }
+                pop("feel", each) { click("FEEL") }
+                pop("block effects", each) { clickBeside("Block FX", "Reduced") }
+                pop("a swap hint", each) { clickBeside("Swap hint", "15 s") }
+                pop("a sound pack plays itself", 0) { clickBeside("Sound pack", "Cozy") }
+                pop("crystal effects play themselves", 0) { clickBeside("Crystal FX", "Hyper") }
+                pop("so do word effects", 0) { clickBeside("Word FX", "Hyper") }
+                pop("haptics are felt", 0) { clickBeside("Haptics", "Strong") }
+                pop("the board", each) { click("PLAY") }
+                pop("a sheet", each) { click("New run") }
+                pop("a mode in it", each) { click("FLUX") }
+                pop("closing it", each) { click("Close") }
+                pop("another sheet", each) { click("Seed and fairness") }
+                pop("on to a new run", each) { click("PLAY ANOTHER SEED") }
+                pop("starting it", each) { click("START RANDOM SEED") }
+                pumpUntil("the new run") { !graph.session.busy }
+                idle(300)
+            }
+            fun fresh(change: (AppSettings) -> AppSettings) {
+                graph.settings.update { change(AppSettings()) }
+                idle(50)
+            }
+            for (juice in listOf(JuiceLevel.LIVELY, JuiceLevel.JUICY)) {
+                fresh { it.copy(juice = juice) }
+                tour(1)
+            }
+            fresh { it.copy(audio = AudioVolume.OFF) }
+            tour(0)
+            fresh { it.copy(juice = JuiceLevel.CALM) }
+            tour(0)
+
+            fresh { it }
+            click("SETTINGS")
+            click("FEEL")
+            pop("JUICY says so", 1) { clickBeside("Juice", "Juicy") }
+            pop("CALM is calm at once", 0) { clickBeside("Juice", "Calm") }
+            pop("and LIVELY speaks up", 1) { clickBeside("Juice", "Lively") }
+            feedback.sounds.clear()
+            clickBeside("Sound", "High")
+            assertEquals("the volume is heard in the sample", listOf(Sfx.CLEAR_3), feedback.sounds)
+            // A drag down the page picks nothing, so it says nothing.
+            pop("scrolling", 0) {
+                drag(540f, 1900f, 540f, 700f)
+                touch(MotionEvent.ACTION_UP, 540f, 700f)
+                idle(900)
+            }
+        }
+    }
+
     /** Plays [mode] until [wanted] has just happened, and saves the board one move before it. */
     private fun brink(graph: AppGraph, mode: GameMode, care: Double, wanted: (GameEngine) -> Boolean): Bot {
         for (seed in 1L..200L) {

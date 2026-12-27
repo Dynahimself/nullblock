@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.luminance
 import dev.dyna.nullblock.crystal.CrystalColor
 import dev.dyna.nullblock.data.AppSettings
 import dev.dyna.nullblock.data.AppTheme
+import dev.dyna.nullblock.ui.game.gold
 import dev.dyna.nullblock.ui.theme.palette
 import org.junit.Assert.*
 import org.junit.Test
@@ -128,6 +129,13 @@ class PaletteTest {
             reads("BLITZ badge", accent, wash(accent, .18f))
             reads("seed in the telemetry strip", accent, surface)
             reads("New best", warning, base)
+            // Points gild the score and let it go again. "New best" catches a glint that is white by night and the accent by day.
+            val gilt = legible(warning, base)
+            for (i in 0..20) atLeast(4.5f, "gilded score at $i", lerp(text, gilt, i / 20f), base)
+            for (i in 0..20) atLeast(4.5f, "glint on New best at $i", lerp(gilt, if (isLight) legible(accent, base) else specular, i / 20f), base)
+            for ((name, tone) in listOf("rim" to accent, "warm rim" to warning, "gleam" to core(ember))) atLeast(3f, "streak $name", tone, base)
+            atLeast(3f, "gold star", gold, cell)
+            atLeast(3f, "gold frame", warning, base)
             reads("the end of a run, on a sheet", warning, base)
             reads("Ready to play", success, base)
             reads("seed placeholder", faint, crust)

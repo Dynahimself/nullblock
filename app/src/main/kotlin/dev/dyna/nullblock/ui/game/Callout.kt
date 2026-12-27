@@ -2,6 +2,7 @@ package dev.dyna.nullblock.ui.game
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -19,6 +20,8 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
+import dev.dyna.nullblock.data.JuiceLevel
+import dev.dyna.nullblock.ui.theme.LocalJuiceLevel
 import dev.dyna.nullblock.ui.theme.LocalPalette
 import dev.dyna.nullblock.ui.theme.Type
 import kotlin.math.min
@@ -33,12 +36,13 @@ data class Callout(val title: String, val detail: String, val row: Float, val bi
 
 /**
  * The result, called out over the board while the effect plays. Never takes input. [clock] is
- * read during placement only, so the animation recomposes nothing.
+ * read during placement only, so the animation recomposes nothing. How hard it lands is up to the player.
  */
 @Composable
 internal fun BoardCallout(callout: Callout?, clock: () -> Float, centerX: Float, top: Float, board: Float, cell: Float) {
     if (callout == null) return
     val p = LocalPalette.current
+    val juice = LocalJuiceLevel.current
     // The rim is what the letters are read against, whatever tiles lie under it.
     val tint = p.legible(when (callout.tone) {
         CalloutTone.PLAIN -> p.text
@@ -57,14 +61,16 @@ internal fun BoardCallout(callout: Callout?, clock: () -> Float, centerX: Float,
                     .coerceIn(cell * .3f, (board - placeable.height - cell * .3f).coerceAtLeast(cell * .3f))
                 placeable.placeWithLayer((centerX - placeable.width / 2f).roundToInt(), y.roundToInt()) {
                     val now = clock() - callout.atMs
-                    val grow = (now / 70f).coerceIn(0f, 1f)
+                    val ease = callout.tone == CalloutTone.ZEN || juice == JuiceLevel.CALM
+                    // Where the word lands by its size, it is solid almost at once.
+                    val grow = (now / if (ease) 70f else 30f).coerceIn(0f, 1f)
                     val out = ((now - callout.lifeMs + 150f) / 150f).coerceIn(0f, 1f)
                     alpha = grow * (1 - out)
-                    // Zen eases in. Everything else lands with a small overshoot.
-                    val s = if (callout.tone == CalloutTone.ZEN) .94f + .06f * grow
-                        else if (grow < 1f) .7f + .38f * grow else 1.08f - .08f * ((now - 70f) / 90f).coerceIn(0f, 1f)
-                    scaleX = s * fit
-                    scaleY = s * fit
+                    // Zen eases in, whatever the rest of the board does. No swing carries a word off the board.
+                    val s = (if (ease) JuiceLevel.CALM else juice).arrival(now)
+                    val size = min(s * fit, board / placeable.width)
+                    scaleX = size
+                    scaleY = size
                     translationY = -out * 14.dp.toPx()
                 }
             }
@@ -85,7 +91,7 @@ private fun OutlinedText(text: String, style: TextStyle, color: Color) {
     val rimmed = remember(style, density) {
         style.copy(drawStyle = with(density) { Stroke(7.dp.toPx(), join = StrokeJoin.Round) })
     }
-    Box(contentAlignment = Alignment.Center) {
+    Box(Modifier.padding(horizontal = 6.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
         Text(text, style = rimmed, color = LocalPalette.current.crust, maxLines = 1, softWrap = false,
             modifier = Modifier.clearAndSetSemantics { })
         Text(text, style = style, color = color, maxLines = 1, softWrap = false)

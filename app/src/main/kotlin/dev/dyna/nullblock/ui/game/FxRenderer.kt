@@ -10,13 +10,16 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import dev.dyna.nullblock.data.FxIntensity
+import dev.dyna.nullblock.data.JuiceLevel
 import dev.dyna.nullblock.engine.SpecialTileType
 import dev.dyna.nullblock.ui.theme.Palette
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /** Constant-width strokes for the effects layer, sized once per layout. */
 @Immutable
@@ -34,11 +37,14 @@ fun DrawScope.drawFx(fx: FxPlaybackController, now: Float, art: BlockArt, ink: F
     val p = art.palette
     val rich = fx.intensity != FxIntensity.MINIMAL
     withTransform({ translate(g.boardLeft, g.boardTop) }) {
-        if (fx.landed != 0uL) landing(fx, now, g.cell, p)
+        if (fx.landed != 0uL) landing(fx, now, art)
         if (rich && fx.relief != 0uL) breath(fx, now, p, ink, g.cell)
         departures(fx, now, art, rich)
         if (!rich) return@withTransform
-        if (fx.lines.count > 0) sweeps(fx, now, p, g.cell)
+        if (fx.lines.count > 0) {
+            shimmer(fx, now, p, g.cell)
+            sweeps(fx, now, p, g.cell)
+        }
         for (m in 0 until fx.marks) {
             val start = fx.markAt[m]
             if (now < start) continue
@@ -55,20 +61,49 @@ fun DrawScope.drawFx(fx: FxPlaybackController, now: Float, art: BlockArt, ink: F
         }
         squares(fx.particles, now, p, g.cell)
         if (fx.perfectAt >= 0f) perfect(now - fx.perfectAt, p, g, ink)
+        else if (fx.bestAt >= 0f && fx.juice.level != JuiceLevel.CALM) gilt(now - fx.bestAt, p, g, ink, fx.juice.level == JuiceLevel.JUICY)
     }
 }
 
-/** New tiles glint once as they seat. */
-private fun DrawScope.landing(fx: FxPlaybackController, now: Float, cell: Float, p: Palette) {
-    val t = unit(now, 0f, 150f)
+/**
+ * New tiles glint once as they seat. While they settle the board leaves their cells open, and they are
+ * drawn here: pressed into the board by the drop, springing back out, then still.
+ */
+private fun DrawScope.landing(fx: FxPlaybackController, now: Float, art: BlockArt) {
+    val cell = art.cell
+    val t = unit(now, 0f, max(150f, fx.juice.landMs))
     if (t >= 1f) return
-    val grow = cell * .06f * (1 - t)
+    val loose = fx.seating
+    val still = fx.juice.landMs == 0f
+    val scale = if (still) 1.12f - .12f * t else fx.juice.settle(now)
+    val inset = cell * (1 - scale) / 2 + if (still) 0f else cell * .035f
+    val side = cell - 2 * inset
+    val glint = fx.juice.glint * (1 - t) * (1 - t * .5f)
     var cells = fx.landed and fx.removed.inv()
     while (cells != 0uL) {
         val i = cells.countTrailingZeroBits()
         cells = cells and (cells - 1uL)
-        drawRoundRect(p.specular, Offset(i % 8 * cell - grow, i / 8 * cell - grow),
-            Size(cell + 2 * grow, cell + 2 * grow), CornerRadius(cell * .22f), alpha = .42f * (1 - t))
+        val x = i % 8 * cell
+        val y = i / 8 * cell
+        if ((loose shr i) and 1uL != 0uL) with(art) { drawTile(x, y, fx.colors[i].toInt(), fx.types[i], fx.armor[i].toInt(), scale) }
+        drawRoundRect(art.palette.specular, Offset(x + inset, y + inset), Size(side, side), CornerRadius(side * art.roundness), alpha = glint)
+    }
+}
+
+/** Every full line catches the light for a moment, all of it at once, before the wave comes to take it. */
+private fun DrawScope.shimmer(fx: FxPlaybackController, now: Float, p: Palette, cell: Float) {
+    val juice = fx.juice
+    if (juice.shimmer == 0f) return
+    val t = now / juice.shimmerMs
+    if (t >= 1f) return
+    val glow = juice.shimmer * if (t < .35f) .4f + .6f * t / .35f else 1 - (t - .35f) / .65f
+    val inset = cell * .035f
+    val long = cell * 8 - 2 * inset
+    val wide = cell - 2 * inset
+    val corner = CornerRadius(cell * .2f)
+    for (n in 0..7) {
+        if (fx.lines.rows and (1 shl n) != 0) drawRoundRect(p.specular, Offset(inset, n * cell + inset), Size(long, wide), corner, alpha = glow)
+        if (fx.lines.cols and (1 shl n) != 0) drawRoundRect(p.specular, Offset(n * cell + inset, inset), Size(wide, long), corner, alpha = glow)
     }
 }
 
@@ -113,13 +148,18 @@ private fun DrawScope.dissolve(fx: FxPlaybackController, now: Float, art: BlockA
     with(art) { drawTile(x, y, fx.colors[i].toInt(), scale = scale, alpha = 1 - t * t * t) }
     val inset = cell * (1 - scale) / 2 + cell * .035f
     val side = cell - 2 * inset
-    drawRoundRect(art.palette.specular, Offset(x + inset, y + inset), Size(side, side), CornerRadius(side * .2f),
+    drawRoundRect(art.palette.specular, Offset(x + inset, y + inset), Size(side, side), CornerRadius(side * art.roundness),
         alpha = .5f * sin(t * PI.toFloat()))
 }
 
-/** Tiles that left the board hold their place until their wave arrives, flare, then collapse. */
+/**
+ * Tiles that left the board hold their place until their wave arrives, flare, then collapse. The livelier
+ * the board, the more they swell as it draws near. Those that have only just landed settle on the way.
+ */
 private fun DrawScope.departures(fx: FxPlaybackController, now: Float, art: BlockArt, rich: Boolean) {
     val cell = art.cell
+    val swell = fx.juice.swell
+    val landing = fx.juice.settle(now)
     if (rich) {
         var calm = fx.relief
         while (calm != 0uL) {
@@ -138,17 +178,22 @@ private fun DrawScope.departures(fx: FxPlaybackController, now: Float, art: Bloc
         val y = i / 8 * cell
         val special = fx.types[i]
         val hp = if (special == SpecialTileType.ARMOR) fx.armor[i].toInt() else 0
-        val scale = if (!rich) 1f else if (t < .25f) 1f + .36f * t else 1.09f * (1 - (t - .25f) / .75f)
+        val near = unit(now, start - NEAR_MS, NEAR_MS)
+        var scale = if (!rich) 1f else if (t < .25f) 1f + swell * near * near + .36f * t else (1.09f + swell) * (1 - (t - .25f) / .75f)
+        if ((fx.landed shr i) and 1uL != 0uL) scale *= landing
         with(art) { drawTile(x, y, fx.colors[i].toInt(), special, hp, scale, if (rich) min(1f, 1.6f * (1 - t)) else 1 - t) }
         val flare = if (t < .25f) t * 4 else 1 - (t - .25f) / .75f
         if (now >= start && flare > 0f) {
             val inset = cell * (1 - scale) / 2 + cell * .035f
             val side = cell - 2 * inset
             if (side > 0f) drawRoundRect(art.palette.specular, Offset(x + inset, y + inset), Size(side, side),
-                CornerRadius(side * .2f), alpha = flare * if (rich) .8f else .3f)
+                CornerRadius(side * art.roundness), alpha = flare * if (rich) .8f else .3f)
         }
     }
 }
+
+/** How long a tile sees its wave coming. */
+private const val NEAR_MS = 60f
 
 /** A light front runs outward along each cleared line from where the piece landed. */
 private fun DrawScope.sweeps(fx: FxPlaybackController, now: Float, p: Palette, cell: Float) {
@@ -157,19 +202,20 @@ private fun DrawScope.sweeps(fx: FxPlaybackController, now: Float, p: Palette, c
     val fade = 1 - unit(now, 60f, 250f)
     if (fade <= 0f) return
     val board = cell * 8
+    val girth = fx.juice.sweep
     val row = fx.origin / 8
     val col = fx.origin % 8
     for (n in 0..7) {
         if (fx.lines.rows and (1 shl n) != 0) {
             val reach = (t - abs(n - row) + .5f) * cell
             if (reach > 0f) {
-                front(true, (col + .5f) * cell - reach, (col + .5f) * cell + reach, (n + .5f) * cell, board, cell, fade, p)
+                front(true, (col + .5f) * cell - reach, (col + .5f) * cell + reach, (n + .5f) * cell, board, cell, fade, girth, p)
             }
         }
         if (fx.lines.cols and (1 shl n) != 0) {
             val reach = (t - abs(n - col) + .5f) * cell
             if (reach > 0f) {
-                front(false, (row + .5f) * cell - reach, (row + .5f) * cell + reach, (n + .5f) * cell, board, cell, fade, p)
+                front(false, (row + .5f) * cell - reach, (row + .5f) * cell + reach, (n + .5f) * cell, board, cell, fade, girth, p)
             }
         }
     }
@@ -177,7 +223,7 @@ private fun DrawScope.sweeps(fx: FxPlaybackController, now: Float, p: Palette, c
 
 /** A hot core inside a wide glow, round at both ends, with a spark on each travelling tip. */
 private fun DrawScope.front(horizontal: Boolean, start: Float, end: Float, middle: Float, board: Float, cell: Float,
-    fade: Float, p: Palette) {
+    fade: Float, girth: Float, p: Palette) {
     val from = max(0f, start)
     val to = min(board, end)
     for (layer in 0..2) {
@@ -185,13 +231,13 @@ private fun DrawScope.front(horizontal: Boolean, start: Float, end: Float, middl
             0 -> .7f
             1 -> .26f
             else -> .1f
-        } * (.35f + .65f * fade)
+        } * (.35f + .65f * fade) * girth
         drawRoundRect(if (layer == 2) p.specular else p.accent,
             if (horizontal) Offset(from, middle - width / 2) else Offset(middle - width / 2, from),
             if (horizontal) Size(to - from, width) else Size(width, to - from), CornerRadius(width / 2),
             alpha = fade * if (layer == 0) .3f else .95f)
     }
-    val spark = cell * .2f * fade
+    val spark = cell * .2f * fade * girth
     if (start > 0f) drawCircle(p.core(p.accent), spark, if (horizontal) Offset(from, middle) else Offset(middle, from), fade)
     if (end < board) drawCircle(p.core(p.accent), spark, if (horizontal) Offset(to, middle) else Offset(middle, to), fade)
 }
@@ -262,12 +308,59 @@ private fun DrawScope.squares(pool: ParticlePool, now: Float, p: Palette, cell: 
             drawCircle(p.core(p.zen), side * .8f, Offset(x, y), .9f * (1 - t))
             continue
         }
+        if (pool.color[i] == ParticlePool.GOLD) {
+            star(x, y, pool.size[i] * cell * sin(PI.toFloat() * sqrt(t)), pool.spin[i] * t * 90f, p)
+            continue
+        }
+        if (pool.color[i] >= ParticlePool.FLAKE) {
+            // Paper turning over as it falls: edge-on for an instant, then broad again.
+            val turn = abs(cos(t * 11f + pool.spin[i] * 3f))
+            val flake = pool.size[i] * cell
+            withTransform({
+                translate(x, y)
+                rotate(pool.spin[i] * t * 200f, Offset.Zero)
+            }) {
+                drawRect(p.blocks[pool.color[i] - ParticlePool.FLAKE], Offset(-flake / 2, -flake * turn / 2), Size(flake, flake * turn),
+                    alpha = min(1f, 2.6f * (1 - t)))
+            }
+            continue
+        }
         withTransform({
             translate(x, y)
             rotate(pool.spin[i] * t * 260f, Offset.Zero)
         }) {
             drawRect(p.blocks[pool.color[i]], Offset(-side / 2, -side / 2), Size(side, side), alpha = 1 - t * t)
         }
+    }
+}
+
+/** Gold to look at. Words on a pale page need the deep amber of [Palette.warning], but a star may shine like a yellow block. */
+internal val Palette.gold get() = if (isLight) blocks[6] else warning
+
+/** A four-pointed star. Its long arms are thin and its heart is hot, so it reads as a glint and not as a tile. */
+private fun DrawScope.star(x: Float, y: Float, reach: Float, turn: Float, p: Palette) {
+    if (reach <= 0f) return
+    val gold = p.gold
+    withTransform({
+        translate(x, y)
+        rotate(turn, Offset.Zero)
+    }) {
+        drawCircle(gold, reach * 1.05f, Offset.Zero, alpha = .2f)
+        drawLine(gold, Offset(-reach * 1.5f, 0f), Offset(reach * 1.5f, 0f), reach * .34f, StrokeCap.Round)
+        drawLine(gold, Offset(0f, -reach * 1.5f), Offset(0f, reach * 1.5f), reach * .34f, StrokeCap.Round)
+        drawCircle(gold, reach * .55f, Offset.Zero)
+        drawCircle(p.specular, reach * .3f, Offset.Zero)
+    }
+}
+
+/** One gold frame leaving the board. JUICY sends a second after it. */
+private fun DrawScope.gilt(age: Float, p: Palette, g: PlayfieldGeometry, ink: FxInk, twice: Boolean) {
+    for (wave in 0..if (twice) 1 else 0) {
+        val t = (age - wave * 170f) / 460f
+        if (t <= 0f || t >= 1f) continue
+        val grow = g.cell * .16f * easeOut(t)
+        drawRoundRect(p.warning, Offset(-grow, -grow), Size(g.board + 2 * grow, g.board + 2 * grow), CornerRadius(g.cell * .26f),
+            if (wave == 0) ink.edge else ink.thinRing, alpha = if (t < .15f) t / .15f else 1 - (t - .15f) / .85f)
     }
 }
 

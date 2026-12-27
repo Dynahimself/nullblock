@@ -1,8 +1,11 @@
 package dev.dyna.nullblock.ui
 
+import androidx.compose.runtime.BroadcastFrameClock
 import dev.dyna.nullblock.AppGraph
 import dev.dyna.nullblock.audio.Haptic
 import dev.dyna.nullblock.audio.Sfx
+import dev.dyna.nullblock.data.FxIntensity
+import dev.dyna.nullblock.data.JuiceLevel
 import dev.dyna.nullblock.data.SnapshotCodec
 import dev.dyna.nullblock.engine.*
 import dev.dyna.nullblock.flux.Axis
@@ -11,7 +14,10 @@ import dev.dyna.nullblock.ui.game.ModeMemory
 import dev.dyna.nullblock.ui.game.Targeting
 import dev.dyna.nullblock.ui.game.formatSeed
 import dev.dyna.nullblock.ui.game.parseSeed
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -293,6 +299,125 @@ class SessionTest : GraphTest() {
             assertNull(killer)
         }
         assertNull(g.session.notice)
+    }
+
+    /** Plays the last move's effects through to the end, as the screen would, and returns how many fanfares are heard so far. */
+    private fun AppGraph.hear(): Int = runBlocking {
+        val clock = BroadcastFrameClock()
+        val loop = launch(clock, start = CoroutineStart.UNDISPATCHED) { session.fx.run() }
+        var nanos = 0L
+        while (loop.isActive) {
+            clock.sendFrame(nanos)
+            nanos += 16_000_000
+            yield()
+        }
+        assertEquals("at rest", -1f, session.fx.clockMs, 0f)
+        assertFalse(clock.hasAwaiters)
+        this@SessionTest.feedback.sounds.count { it == Sfx.NEW_BEST }
+    }
+
+    /** Moves until the run is ahead of its prior best. Every move before that must pass in silence. */
+    private fun AppGraph.passBest(heard: Int) {
+        while (session.hud.score <= session.priorBest) {
+            assertFalse(session.bestCelebrated)
+            assertEquals("not ahead yet, ${session.hud.score} of ${session.priorBest}", heard, hear())
+            this@SessionTest.feedback.haptics.clear()
+            move()
+        }
+    }
+
+    @Test fun aNewBestIsCelebratedOnceAndOnlyIfThereWasOneToBeat() {
+        val g = graph("newbest")
+        val s = g.session
+        s.replay(RunInfo(GameMode.PURE, seedOf(3)))
+        g.settle()
+        assertEquals(0L, s.priorBest)
+        repeat(6) {
+            g.move()
+            assertTrue(s.hud.score > 0)
+            assertNotEquals("NEW BEST!", s.fx.callout?.title)
+            assertEquals("a first run beats nothing", 0, g.hear())
+        }
+        val first = s.hud.score
+        s.forfeit()
+        assertTrue(s.report!!.newBest)
+
+        s.replay(RunInfo(GameMode.PURE, seedOf(4)))
+        g.settle()
+        assertEquals(first, s.priorBest)
+        assertFalse("reset by a new run", s.bestCelebrated)
+        g.passBest(0)
+        assertTrue(s.bestCelebrated)
+        assertEquals("NEW BEST!", s.fx.callout!!.title)
+        assertEquals(1, g.hear())
+        assertTrue("felt as well as heard", Haptic.CLEAR in feedback.haptics)
+        repeat(6) {
+            g.move()
+            assertNotEquals("NEW BEST!", s.fx.callout?.title)
+            assertEquals("once is enough", 1, g.hear())
+        }
+
+        // Away and back again, which reads the board from its snapshot.
+        val ahead = s.engine!!
+        s.switchMode(GameMode.ZEN)
+        g.settle()
+        assertEquals("every mode has a best of its own", 0L, s.priorBest)
+        g.move()
+        assertEquals(1, g.hear())
+        s.switchMode(GameMode.PURE)
+        g.settle()
+        assertNotSame(ahead, s.engine)
+        assertEquals(ahead.info.runId, s.engine!!.info.runId)
+        assertEquals(first, s.priorBest)
+        assertTrue("a resumed run had its moment", s.bestCelebrated)
+        repeat(3) {
+            g.move()
+            assertEquals(1, g.hear())
+        }
+
+        // The same after the process has died.
+        s.checkpoint()
+        runBlocking { g.telemetry.flush() }
+        val later = graph("newbest")
+        assertEquals(s.hud.score, later.session.hud.score)
+        assertTrue(later.session.hud.score > later.session.priorBest)
+        later.move()
+        assertEquals("nor after a restart", 1, later.hear())
+
+        // The next run has the abandoned one to beat, and may celebrate that again.
+        later.session.replay(RunInfo(GameMode.PURE, seedOf(5)))
+        later.settle()
+        assertTrue(later.session.priorBest > first)
+        later.passBest(1)
+        assertEquals(2, later.hear())
+
+        var done = false
+        later.session.resetAll { done = it }
+        pumpUntil("the reset") { done }
+        later.settle()
+        assertEquals(0L, later.session.priorBest)
+        assertFalse(later.session.bestCelebrated)
+        later.move()
+        assertEquals("nothing left to beat", 2, later.hear())
+        assertNull(later.session.notice)
+    }
+
+    @Test fun aNewBestIsHeardAtEveryEffectAndJuiceLevel() {
+        val g = graph("bestlevels")
+        val s = g.session
+        s.replay(RunInfo(GameMode.PURE, seedOf(3)))
+        g.settle()
+        repeat(3) { g.move() }
+        s.forfeit()
+        var heard = 0
+        for (fx in FxIntensity.entries) for (juice in JuiceLevel.entries) {
+            g.settings.update { it.copy(fxIntensity = fx, juice = juice) }
+            s.replay(RunInfo(GameMode.PURE, seedOf(4L + heard)))
+            g.settle()
+            g.passBest(heard)
+            assertEquals("$fx shows words", fx != FxIntensity.MINIMAL, s.fx.callout?.title == "NEW BEST!")
+            assertEquals("$fx $juice", ++heard, g.hear())
+        }
     }
 
     @Test fun seedFieldAcceptsPastesAndRejectsHalfCodes() {

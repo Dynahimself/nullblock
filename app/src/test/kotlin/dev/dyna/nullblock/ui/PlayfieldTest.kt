@@ -1,7 +1,19 @@
 package dev.dyna.nullblock.ui
 
+import android.graphics.Bitmap
 import android.view.MotionEvent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -13,22 +25,28 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.DrawStyle
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import dev.dyna.nullblock.AppGraph
 import dev.dyna.nullblock.audio.Sfx
+import dev.dyna.nullblock.data.AppSettings
 import dev.dyna.nullblock.data.AppTheme
 import dev.dyna.nullblock.data.BlockStyle
 import dev.dyna.nullblock.data.FxIntensity
+import dev.dyna.nullblock.data.JuiceLevel
 import dev.dyna.nullblock.data.LiveHudMode
 import dev.dyna.nullblock.data.ThumbLift
 import dev.dyna.nullblock.data.TrayLayout
 import dev.dyna.nullblock.engine.*
 import dev.dyna.nullblock.flux.FxEvent
 import dev.dyna.nullblock.ui.game.*
+import dev.dyna.nullblock.ui.theme.NullBlockTheme
+import dev.dyna.nullblock.ui.theme.contrast
 import dev.dyna.nullblock.ui.theme.palette
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -227,6 +245,241 @@ class PlayfieldTest : GraphTest() {
             assertEquals(level != FxIntensity.MINIMAL, fx.particles.count > 0)
             assertTrue("$level lasts ${fx.durationMs}", fx.durationMs <= 550f)
             assertTrue("$level outlives playback", fx.vanishAt.all { it < 550f })
+        }
+    }
+
+    /** One double line clear with the piece still landing, at [level]. */
+    private fun double(level: JuiceLevel, intensity: FxIntensity = FxIntensity.FULL, newBest: Boolean = false) = FxPlaybackController(feedback).apply {
+        val board = BoardState()
+        for (i in 0..15) if (i % 8 != 3) board.setCell(i, (i % 8).toByte(), SpecialTileType.NONE, 0)
+        // A tall piece closes both rows and stands on in the next.
+        capture(board)
+        stamp(TrayPiece(PieceCatalog["TROMINO_1x3"]), 0, 3)
+        play(intensity, 0xffffuL, Lines(3), emptyList(), false, 3, 240, 0, false, juiceLevel = level, newBest = newBest)
+    }
+
+    private fun confetti(fx: FxPlaybackController) = (0 until fx.particles.count).count { fx.particles.color[it] >= ParticlePool.FLAKE }
+    private fun gold(fx: FxPlaybackController) = (0 until fx.particles.count).count { fx.particles.color[it] == ParticlePool.GOLD }
+
+    @Test fun juiceTurnsTheWholeMoveUpAndEveryLevelComesToRest() = runBlocking {
+        val levels = JuiceLevel.entries.map { double(it) }
+        val (calm, lively, juicy) = levels
+        fun rises(what: String, of: (FxPlaybackController) -> Float) =
+            assertTrue("$what: ${levels.map(of)}", of(calm) < of(lively) && of(lively) < of(juicy))
+        rises("landing") { it.juice.landMs }
+        rises("punch") { it.punch }
+        rises("particles") { it.particles.count.toFloat() }
+        rises("shimmer") { it.juice.shimmer }
+        rises("swell") { it.juice.swell }
+        rises("gold for a new best") { gold(double(it.juice.level, newBest = true)).toFloat() }
+        assertEquals("a calm board holds still", listOf(0f, 0f), listOf(calm.juice.landMs, calm.punch))
+        assertEquals(listOf(140f, 185f), listOf(lively.juice.landMs, juicy.juice.landMs))
+        assertEquals("paper is for JUICY alone", listOf(0, 0, 36), levels.map(::confetti))
+        assertEquals("two of the three tiles leave with their lines", 1uL shl 19, juicy.seating)
+        assertEquals("a calm piece is part of the board at once", 0uL, calm.seating)
+
+        // Whoever turned effects down is never talked back up.
+        for (level in JuiceLevel.entries) {
+            val reduced = double(level, FxIntensity.REDUCED, newBest = true)
+            assertTrue("$level", reduced.juice.level <= JuiceLevel.LIVELY && reduced.particles.count <= 32 && confetti(reduced) == 0)
+            val minimal = double(level, FxIntensity.MINIMAL, newBest = true)
+            assertEquals("$level", listOf(0f, 0f, 0f), listOf(minimal.punch, minimal.juice.landMs, minimal.particles.count.toFloat()))
+            assertEquals(0uL, minimal.seating)
+            assertNull(minimal.callout)
+        }
+
+        for (fx in JuiceLevel.entries.flatMap { listOf(double(it), double(it, newBest = true)) }) {
+            val what = "${fx.juice.level} ${fx.callout!!.title}"
+            val limit = fx.durationMs
+            val clock = BroadcastFrameClock()
+            val loop = launch(clock, start = CoroutineStart.UNDISPATCHED) { fx.run() }
+            var frames = 0
+            while (loop.isActive && frames < 400) {
+                clock.sendFrame(frames * 8_000_000L)
+                yield()
+                frames++
+                if (fx.clockMs >= fx.juice.landMs) assertEquals("$what: the board has its tiles back", 0uL, fx.seating)
+            }
+            assertTrue("$what took $frames frames for $limit ms", frames <= limit / 8 + 3 && limit <= 1250f)
+            assertFalse("$what still waits for frames", clock.hasAwaiters)
+            assertEquals(what, listOf(-1f, 0f, 0f), listOf(fx.clockMs, fx.durationMs, fx.knock(fx.clockMs)))
+            assertEquals(what, 0uL, fx.seating)
+        }
+    }
+
+    @Test fun landingsAndKnocksAreShortSmoothAndEndWhereTheyBegan() {
+        for (level in listOf(JuiceLevel.LIVELY, JuiceLevel.JUICY)) {
+            val juice = BlockJuice.of(level, FxIntensity.FULL)
+            val sizes = (0..400).map { juice.settle(it.toFloat()) }
+            assertTrue("$level starts pressed in: ${sizes[0]}", sizes[0] in .8f..0.87f)
+            assertTrue("$level springs out: ${sizes.max()}", sizes.max() in 1.05f..1.12f)
+            assertTrue("$level jumps", sizes.zipWithNext().all { (a, b) -> kotlin.math.abs(a - b) < .012f })
+            assertTrue("$level is still in time", sizes.drop(juice.landMs.toInt()).all { it == 1f })
+        }
+        val calm = BlockJuice.of(JuiceLevel.CALM, FxIntensity.FULL)
+        assertTrue((0..200).all { calm.settle(it.toFloat()) == 1f })
+        val knock = (-20..400).map { BlockJuice.knock(it.toFloat()) }
+        assertEquals("the crest is the strength asked for", 1f, knock.max(), .01f)
+        assertTrue("one swing back, and a small one: ${knock.min()}", knock.min() in -.2f..-.05f)
+        assertTrue("jumps", knock.zipWithNext().all { (a, b) -> kotlin.math.abs(a - b) < .06f })
+        assertEquals(0f, knock.first() + knock.last(), 0f)
+        for (level in JuiceLevel.entries) {
+            val sizes = (0..600).map { level.arrival(it.toFloat()) }
+            assertEquals("$level callouts rest at their own size", 1f, sizes.last(), 1e-4f)
+            assertEquals("$level", listOf(1f, 1.08f, 1.22f)[level.ordinal], sizes.max(), 1e-3f)
+        }
+    }
+
+    /** The whole screen at every level: a piece picked up, put back, picked up again and dropped. */
+    @Test fun noJuiceLevelComposesOnADragOrDrawsAtRest() = play("juicy") { graph, f ->
+        for (level in JuiceLevel.entries) {
+            graph.settings.update { it.copy(juice = level) }
+            graph.session.replay(RunInfo(GameMode.PURE, 21))
+            pumpUntil("$level") { !graph.session.busy }
+            idle(900)
+            fun still(what: String) {
+                val before = frames.requested
+                idle(3000)
+                assertEquals("$level $what still asks for frames", before, frames.requested)
+            }
+            val game = graph.session.engine!!
+            val def = game.piece(2)!!.def
+            drag(f.slotX(2), f.slotY, f.fingerX(def, 18), f.fingerY(def, 18))
+            idle(500)
+            still("a held piece")
+            val before = recompositions
+            repeat(40) { touch(MotionEvent.ACTION_MOVE, f.fingerX(def, if (it % 2 == 0) 19 else 18), f.fingerY(def, 18)) }
+            assertEquals("$level: pointer motion recomposed the tree", before, recompositions)
+            touch(MotionEvent.ACTION_MOVE, f.slotX(2), f.slotY)
+            touch(MotionEvent.ACTION_UP, f.slotX(2), f.slotY)
+            assertEquals(0, game.moves)
+            idle(700)
+            still("a piece put back")
+            drag(f.slotX(2), f.slotY, f.fingerX(def, 18), f.fingerY(def, 18))
+            touch(MotionEvent.ACTION_UP, f.fingerX(def, 18), f.fingerY(def, 18))
+            assertEquals(1, game.moves)
+            // The tiles are on screen from the first frame to the last, whichever layer has them.
+            val b = bounds("Board, ")
+            val first = 18 + def.offset(0)
+            val x = (b.left + f.g.boardLeft + (first % 8 + .5f) * f.g.cell).toInt()
+            val y = (b.top + f.g.boardTop + (first / 8 + .5f) * f.g.cell).toInt()
+            val empty = graph.settings.settings.value.theme.palette.cell
+            repeat(14) { assertNotEquals("$level: the piece vanished at ${graph.session.fx.clockMs}", empty, Color(render().getPixel(x, y))) }
+            idle(500)
+            assertEquals(level.name, 0uL, graph.session.fx.seating)
+            still("the board after a drop")
+        }
+    }
+
+    // The header, which all three games share. Measured as it is drawn.
+
+    private val corner = Bitmap.createBitmap(800, 300, Bitmap.Config.ARGB_8888)
+    private val inks = IntArray(corner.width * corner.height)
+
+    /** Rows of ink, its left edge and its colour, in the top left corner of the page one frame from now. */
+    private fun Phone.ink(ground: Color): Triple<Int, Int, Color> {
+        idle(16)
+        view.draw(android.graphics.Canvas(corner))
+        val w = corner.width
+        corner.getPixels(inks, 0, w, 0, 0, w, corner.height)
+        val base = ground.toArgb()
+        var top = Int.MAX_VALUE
+        var bottom = 0
+        var left = w
+        val tones = HashMap<Int, Int>()
+        for (i in inks.indices) if (inks[i] != base) {
+            top = minOf(top, i / w)
+            bottom = i / w
+            left = minOf(left, i % w)
+            tones.merge(inks[i], 1, Int::plus)
+        }
+        return Triple(bottom - top + 1, left, Color(tones.maxBy { it.value }.key))
+    }
+
+    @Test fun pointsBounceTheScoreByJuiceAndNothingElseDoes() {
+        for (theme in listOf(AppTheme.CATPPUCCIN_MOCHA, AppTheme.SAKURA_CREAM)) for (level in JuiceLevel.entries) {
+            val p = theme.palette
+            var score by mutableLongStateOf(8_000L)
+            var run by mutableStateOf("a")
+            onPhone({
+                NullBlockTheme(AppSettings(theme = theme, juice = level)) {
+                    Box(Modifier.fillMaxSize().background(p.base).padding(20.dp)) { RollingScore(score, run) }
+                }
+            }, 0, 0) {
+                val (height, left, ink) = ink(p.base)
+                assertEquals("$theme $level", p.text, ink)
+                val quiet = frames.requested
+                idle(1500)
+                assertEquals("$level: mounting is not scoring", quiet, frames.requested)
+                score = 8_888L
+                val film = List(34) { ink(p.base) }
+                val peak = film.maxOf { it.first } / height.toFloat()
+                val wanted = listOf(1f, 1.08f, 1.15f)[level.ordinal]
+                assertEquals("$theme $level peak", wanted, peak, .025f)
+                assertTrue("$level digits left the edge", film.all { it.second >= left - 1 })
+                assertEquals("$theme $level gilds", level == JuiceLevel.JUICY, film.any { it.third != p.text })
+                for (tone in film.map { it.third }) assertTrue("$theme $level ${contrast(tone, p.base)}", contrast(tone, p.base) >= 4.5f)
+                assertEquals("$level comes to rest", Triple(height, left, p.text), film.last())
+                val rest = frames.requested
+                idle(1500)
+                assertEquals("$level goes on asking for frames", rest, frames.requested)
+                // A new run, up or down, is not a win.
+                for ((id, start) in listOf("b" to 0L, "c" to 88_000L)) {
+                    run = id
+                    score = start
+                    val snap = List(8) { ink(p.base) }
+                    assertEquals("$level: run $id bounced", 1, snap.map { it.first }.toSet().size)
+                    assertEquals(setOf(p.text), snap.map { it.third }.toSet())
+                }
+            }
+        }
+    }
+
+    /** At seven digits there is no room to grow into, so the figure stays out of the badge beside it. */
+    @Test fun aLongScoreNeverBouncesIntoTheBadge() {
+        var score by mutableLongStateOf(8_000_000L)
+        val p = AppTheme.CATPPUCCIN_MOCHA.palette
+        onPhone({
+            NullBlockTheme(AppSettings(juice = JuiceLevel.JUICY)) {
+                Box(Modifier.fillMaxSize().background(p.base)) { Box(Modifier.width(240.dp)) { RollingScore(score, "a") } }
+            }
+        }, 0, 0) {
+            score = 8_888_888L
+            repeat(16) {
+                val page = render()
+                assertTrue((0 until 200).all { y -> (722 until 800).all { x -> page.getPixel(x, y) == p.base.toArgb() } })
+            }
+        }
+    }
+
+    @Test fun newBestShinesOnceAndOnlyWhenItIsEarned() {
+        for (level in JuiceLevel.entries) {
+            var state by mutableStateOf(Triple("a", 900L, false))
+            onPhone({
+                NullBlockTheme(AppSettings(juice = level)) {
+                    CompositionLocalProvider(LocalRunId provides state.first) { BestLine(state.second, state.third) {} }
+                }
+            }) {
+                /** Frames it takes to come to rest after [change]. Composing the change is worth a few. */
+                fun after(change: Triple<String, Long, Boolean>): Int {
+                    idle(600)
+                    val before = frames.requested
+                    state = change
+                    idle(1500)
+                    val used = frames.requested - before
+                    idle(1500)
+                    assertEquals("$level: never still", used, frames.requested - before)
+                    return used
+                }
+                val earned = after(Triple("a", 950L, true))
+                if (level == JuiceLevel.CALM) assertTrue("$earned", earned < 6) else assertTrue("$level $earned", earned in 14..32)
+                assertTrue(shows("New best"))
+                assertTrue("$level: higher still is the same moment", after(Triple("a", 990L, true)) < 6)
+                assertTrue("$level: a new run", after(Triple("b", 990L, false)) < 6)
+                assertTrue("$level: a run that was ahead already", after(Triple("c", 5000L, true)) < 6)
+                after(Triple("d", 0L, false))
+                assertTrue("$level: a first run beats nothing", after(Triple("d", 12L, true)) < 6)
+            }
         }
     }
 
@@ -476,5 +729,55 @@ class PlayfieldTest : GraphTest() {
             idle(50)
             assertTrue(where, s.active)
         }
+    }
+
+    /** A Block run whose final move beats the prior best shows NEW BEST! before GameOverCard dims the board. */
+    @Test fun aRecordOnTheLastMoveIsCheeredBeforeTheResults() = play("block_encore") { graph, _ ->
+        val s = graph.session
+        val rehearsal = GameEngine(RunInfo(GameMode.PURE, 8))
+        val reBot = Bot(1, .0)
+        var moves = 0
+        while (rehearsal.death == null) {
+            val (slot, at) = reBot.choose(rehearsal)!!
+            assertTrue(rehearsal.place(slot, at / 8, at % 8))
+            moves++
+        }
+        s.replay(RunInfo(GameMode.PURE, 8))
+        pumpUntil("past run") { !s.busy }
+        val pastBot = Bot(1, .0)
+        repeat(moves - 1) {
+            val (slot, at) = pastBot.choose(s.engine!!)!!
+            assertNotNull(s.grab(slot))
+            assertTrue(s.drop(slot, at / 8, at % 8, 0))
+        }
+        val before = s.hud.score
+        s.forfeit()
+        pumpUntil("forfeit") { !s.busy }
+        runBlocking { graph.telemetry.flush() }
+
+        s.replay(RunInfo(GameMode.PURE, 8))
+        pumpUntil("replayed run") { !s.busy }
+        idle(200)
+        assertEquals(before, s.priorBest)
+        fun margin() = render().getPixel(12, 1000)
+        val bare = margin()
+        feedback.sounds.clear()
+        val bot = Bot(1, .0)
+        while (s.report == null) {
+            val (slot, at) = bot.choose(s.engine!!)!!
+            assertNotNull(s.grab(slot))
+            assertTrue(s.drop(slot, at / 8, at % 8, 0))
+        }
+        assertTrue(s.report!!.newBest)
+        assertTrue(s.fx.bestAt >= 0f)
+        idle(560)
+        assertEquals("board stays unobstructed during NEW BEST", bare, margin())
+        assertFalse("GAME_OVER waits for fanfare", Sfx.GAME_OVER in feedback.sounds)
+        idle(1500)
+        assertNotEquals("results card appears after fanfare", bare, margin())
+        assertTrue(Sfx.GAME_OVER in feedback.sounds)
+        assertEquals(1, feedback.sounds.count { it == Sfx.NEW_BEST })
+        assertEquals(-1f, s.fx.clockMs, 0f)
+        assertEquals(0, s.fx.particles.count)
     }
 }

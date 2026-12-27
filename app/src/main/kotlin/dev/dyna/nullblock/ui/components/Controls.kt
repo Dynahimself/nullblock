@@ -42,17 +42,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.dyna.nullblock.ui.theme.LocalPalette
+import dev.dyna.nullblock.ui.theme.LocalTap
 import dev.dyna.nullblock.ui.theme.Type
 
-/** The app's only kind of value picker: every choice visible, one tap to change. */
+/**
+ * The app's only kind of value picker: every choice visible, one tap to change. [quiet] is for choices
+ * that answer with a sound of their own.
+ */
 @Composable
 fun <T> Segmented(
     options: List<T>, selected: T, onSelect: (T) -> Unit, modifier: Modifier = Modifier, height: Dp = 40.dp,
     strong: Boolean = false, style: TextStyle = Type.key, fitted: Boolean = false, icon: ((T) -> Glyph)? = null,
-    label: (T) -> String
+    quiet: Boolean = false, label: (T) -> String
 ) {
     Row(modifier.height(height).segments().selectableGroup(), Arrangement.spacedBy(2.dp)) {
-        for (option in options) Segment(option, option == selected, onSelect, strong, style, fitted, icon, label)
+        for (option in options) Segment(option, option == selected, onSelect, strong, style, fitted, icon, quiet, label)
     }
 }
 
@@ -64,7 +68,7 @@ fun <T> SegmentedRows(
 ) {
     Column(modifier.segments().selectableGroup(), Arrangement.spacedBy(2.dp)) {
         for (row in options.chunked(columns)) Row(Modifier.fillMaxWidth().height(rowHeight), Arrangement.spacedBy(2.dp)) {
-            for (option in row) Segment(option, option == selected, onSelect, strong, style, true, null, label)
+            for (option in row) Segment(option, option == selected, onSelect, strong, style, true, null, false, label)
         }
     }
 }
@@ -77,15 +81,19 @@ private fun Modifier.segments(): Modifier {
 
 @Composable
 private fun <T> RowScope.Segment(option: T, on: Boolean, onSelect: (T) -> Unit, strong: Boolean, style: TextStyle, fitted: Boolean,
-    icon: ((T) -> Glyph)?, label: (T) -> String) {
+    icon: ((T) -> Glyph)?, quiet: Boolean, label: (T) -> String) {
     val p = LocalPalette.current
+    val tap = LocalTap.current
     // Fitted segments share the row by word length, so the longest one keeps its margins. An icon is worth six letters.
     val share = if (!fitted) 1f else label(option).length + if (icon == null) 3.2f else 9.2f
     Box(
         Modifier.weight(share).fillMaxHeight().clip(RoundedCornerShape(8.dp))
             .then(if (!on) Modifier else if (strong) Modifier.background(p.accent) else Modifier.background(p.chosen, RoundedCornerShape(8.dp))
                 .border(1.dp, p.raised, RoundedCornerShape(8.dp)))
-            .selectable(on, role = Role.RadioButton) { onSelect(option) },
+            .selectable(on, role = Role.RadioButton) {
+                if (!on && !quiet) tap()
+                onSelect(option)
+            },
         contentAlignment = Alignment.Center
     ) {
         val ink = if (!on) p.subtext else if (strong) p.ink else p.text
@@ -142,9 +150,13 @@ fun KeyButton(
 @Composable
 fun IconKey(glyph: Glyph, label: String, onClick: () -> Unit, modifier: Modifier = Modifier, side: Dp = 40.dp) {
     val p = LocalPalette.current
+    val tap = LocalTap.current
     Box(
         modifier.size(side).clip(RoundedCornerShape(11.dp)).background(p.surface)
-            .clickable(role = Role.Button, onClick = onClick).semantics { contentDescription = label },
+            .clickable(role = Role.Button) {
+                tap()
+                onClick()
+            }.semantics { contentDescription = label },
         contentAlignment = Alignment.Center
     ) { GlyphIcon(glyph, p.text, side = 20.dp) }
 }

@@ -27,7 +27,7 @@ enum class WordTileStyle { CLEAN_INK, SOFT_TILES, WOOD_TILES, CANDY_CAPS }
 enum class BoardSurface { RECESSED, CHECKER, SOFT_GLOW }
 enum class SoundPack { STUDIO, ARCADE, COZY, RETRO }
 enum class JuiceLevel { CALM, LIVELY, JUICY }
-/** How long the crystal board waits before it points at a swap. */
+/** How long Crystal or Words (except Cipher) waits before showing a one-shot idle hint. */
 enum class SwapHint { OFF, FAST_8S, CALM_15S }
 enum class FxIntensity { FULL, REDUCED, MINIMAL }
 enum class HapticLevel { STRONG, SUBTLE, OFF }

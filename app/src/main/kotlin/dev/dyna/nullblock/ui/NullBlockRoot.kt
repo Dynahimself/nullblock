@@ -19,6 +19,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import dev.dyna.nullblock.AppGraph
 import dev.dyna.nullblock.NullBlockShell
+import dev.dyna.nullblock.audio.Sfx
+import dev.dyna.nullblock.data.AudioVolume
+import dev.dyna.nullblock.data.JuiceLevel
 import dev.dyna.nullblock.telemetry.CrystalStatsFilter
 import dev.dyna.nullblock.telemetry.StatsFilter
 import dev.dyna.nullblock.telemetry.WordStatsFilter
@@ -32,6 +35,7 @@ import dev.dyna.nullblock.ui.crystal.CrystalScreen
 import dev.dyna.nullblock.ui.game.FairnessPage
 import dev.dyna.nullblock.ui.game.GameOverCard
 import dev.dyna.nullblock.ui.game.GameScreen
+import dev.dyna.nullblock.ui.game.LocalRunId
 import dev.dyna.nullblock.ui.game.NewRunSheet
 import dev.dyna.nullblock.ui.game.RESULTS_DELAY_MS
 import dev.dyna.nullblock.ui.settings.SettingsScreen
@@ -95,7 +99,9 @@ fun NullBlockRoot(graph: AppGraph, initialTab: Tab = Tab.PLAY, lab: LabState = r
         sheet = next
     }
 
-    NullBlockTheme(settings) {
+    val tap = remember(graph) { { graph.tap() } }
+
+    NullBlockTheme(settings, tap) {
         val p = LocalPalette.current
         BackHandler(tab != Tab.PLAY) { tab = Tab.PLAY }
         Box(Modifier.fillMaxSize().background(p.base)) {
@@ -112,10 +118,16 @@ fun NullBlockRoot(graph: AppGraph, initialTab: Tab = Tab.PLAY, lab: LabState = r
                     val seeds = { open(OpenSheet.FAIRNESS) }
                     val fresh = { open(OpenSheet.NEW_RUN) }
                     when (tab) {
-                        Tab.PLAY -> when (game) {
-                            ActiveGame.BLOCK -> GameScreen(session, settings, pick, seeds, fresh, page)
-                            ActiveGame.CRYSTAL -> CrystalScreen(crystals, settings, pick, seeds, fresh, page)
-                            ActiveGame.WORDS -> WordScreen(words, settings, pick, seeds, fresh, page)
+                        Tab.PLAY -> CompositionLocalProvider(LocalRunId provides when (game) {
+                            ActiveGame.BLOCK -> session.engine?.info?.runId
+                            ActiveGame.CRYSTAL -> crystals.engine?.info?.runId
+                            ActiveGame.WORDS -> words.engine?.info?.runId
+                        }) {
+                            when (game) {
+                                ActiveGame.BLOCK -> GameScreen(session, settings, pick, seeds, fresh, page)
+                                ActiveGame.CRYSTAL -> CrystalScreen(crystals, settings, pick, seeds, fresh, page)
+                                ActiveGame.WORDS -> WordScreen(words, settings, pick, seeds, fresh, page)
+                            }
                         }
                         Tab.TELEMETRY -> when (game) {
                             ActiveGame.BLOCK -> TelemetryLab(lab, graph.telemetry, export.block, { run ->
@@ -144,7 +156,10 @@ fun NullBlockRoot(graph: AppGraph, initialTab: Tab = Tab.PLAY, lab: LabState = r
                             graph.resetAll { ok -> if (ok) tell("All stats deleted") }
                         }, page)
                     }
-                    TabBar(tab) { tab = it }
+                    TabBar(tab) {
+                        if (it != tab) tap()
+                        tab = it
+                    }
                 }
             }
             if (tab == Tab.PLAY) Results(graph, game) { run ->
@@ -169,17 +184,26 @@ fun NullBlockRoot(graph: AppGraph, initialTab: Tab = Tab.PLAY, lab: LabState = r
                 OpenSheet.NONE -> Unit
                 OpenSheet.FAIRNESS -> Sheet("Seed and fairness", close) {
                     if (tab == Tab.SETTINGS) GameSwitcher(rules, { rules = it }, Modifier.fillMaxWidth().padding(bottom = 14.dp), 40.dp)
-                    val another = { sheet = OpenSheet.NEW_RUN }
+                    val another = {
+                        tap()
+                        sheet = OpenSheet.NEW_RUN
+                    }
                     when (rules) {
                         ActiveGame.BLOCK -> FairnessPage(session, another)
                         ActiveGame.CRYSTAL -> CrystalFairnessPage(crystals, another)
                         ActiveGame.WORDS -> WordFairnessPage(words, another)
                     }
                 }
-                OpenSheet.NEW_RUN -> when (rules) {
-                    ActiveGame.BLOCK -> NewRunSheet(session, close) { play(ActiveGame.BLOCK) }
-                    ActiveGame.CRYSTAL -> CrystalNewRunSheet(crystals, close) { play(ActiveGame.CRYSTAL) }
-                    ActiveGame.WORDS -> WordNewRunSheet(words, close) { play(ActiveGame.WORDS) }
+                OpenSheet.NEW_RUN -> {
+                    val begin = {
+                        tap()
+                        play(rules)
+                    }
+                    when (rules) {
+                        ActiveGame.BLOCK -> NewRunSheet(session, close, begin)
+                        ActiveGame.CRYSTAL -> CrystalNewRunSheet(crystals, close, begin)
+                        ActiveGame.WORDS -> WordNewRunSheet(words, close, begin)
+                    }
                 }
             }
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 64.dp)) {
@@ -187,6 +211,17 @@ fun NullBlockRoot(graph: AppGraph, initialTab: Tab = Tab.PLAY, lab: LabState = r
             }
         }
     }
+}
+
+/**
+ * What a tap on a control sounds like. Nothing on a CALM or muted phone, and nothing over a board that is
+ * still ringing: whoever walks out on a cascade leaves in silence, and there the pop would be lost anyway.
+ */
+private fun AppGraph.tap() {
+    val s = settings.settings.value
+    if (s.juice == JuiceLevel.CALM || s.audio == AudioVolume.OFF) return
+    if (session.fx.clockMs >= 0f || crystalSession.fx.clockMs >= 0f || wordSession.fx.clockMs >= 0f) return
+    feedback.play(Sfx.UI_POP)
 }
 
 /** All sessions share one snackbar. A newer notice replaces the one on screen. */
@@ -208,7 +243,9 @@ private fun Results(graph: AppGraph, game: ActiveGame, onInspect: (String) -> Un
     ActiveGame.BLOCK -> {
         val session = graph.session
         val report = session.report ?: return
-        val delay = resultsDelay(report, session.resultsHidden) { 0 } ?: return
+        val delay = resultsDelay(report, session.resultsHidden) {
+            if (session.fx.bestAt >= 0f && session.fx.clockMs >= 0f) session.fx.durationMs.toInt() else 0
+        } ?: return
         GameOverCard(report, session::playAgain, { session.replay(report.info) }, { onInspect(report.info.runId) },
             { session.resultsHidden = true }, { session.notice = "Seed copied" }, delay)
     }

@@ -130,6 +130,76 @@ class NativeScreenshotTest : GraphTest() {
         it.copy(theme = AppTheme.STARLIGHT_BERRY, blockStyle = BlockStyle.QUILT_SOFT, boardSurface = BoardSurface.SOFT_GLOW)
     }) { game -> full(game, 28..42) && (0..63).map { game.board.special(it) }.toSet().size >= 4 }
 
+    /**
+     * The best moment there is: a double at full juice that takes the run past its best. Both runs are played by
+     * a bot, the older one given up at a score the double will just pass.
+     */
+    private fun newBest(name: String, atMs: Int, look: (AppSettings) -> AppSettings) {
+        val graph = testGraph(name)
+        val mode = GameMode.PURE
+        ModeMemory(RuntimeEnvironment.getApplication()).mode = mode
+        fun play(seed: Long, care: Double, until: (GameEngine, Long) -> Boolean): Pair<GameEngine, Long>? {
+            val game = GameEngine(RunInfo(mode, seedOf(seed)))
+            val bot = Bot(seed.toInt(), care)
+            while (game.death == null && game.moves < 90) {
+                val before = game.score
+                val (slot, cell) = bot.choose(game) ?: break
+                game.place(slot, cell / 8, cell % 8)
+                if (until(game, before)) return game to before
+            }
+            return null
+        }
+        // In the middle of the board, with one tile or more of the piece left standing.
+        val (seed, end) = (1L..900L).firstNotNullOf { seed ->
+            play(seed, .9) { game, _ ->
+                val left = game.lastMove.let { it.piece.def.maskAt(it.row * 8 + it.col) and it.lines.cells.inv() }
+                val middle = game.lastMove.let { it.lines.count == 2 && !it.perfect && it.row in 2..4 }
+                game.moves > 18 && middle && left != 0uL && game.board.mask.bits.countOneBits() in 18..34 && game.comboStreak in 2..5
+            }?.let { seed to it }
+        }
+        val (after, before) = end
+        val (older, moves) = (901L..1900L).firstNotNullOf { other ->
+            play(other, .8) { game, _ -> game.score >= before }?.first?.takeIf { it.score in before + 1..<after.score }?.let { other to it.moves }
+        }
+        fun record(seed: Long, care: Double, moves: Int): Pair<GameEngine, Bot> {
+            val game = GameEngine(RunInfo(mode, seedOf(seed)))
+            val bot = Bot(seed.toInt(), care)
+            graph.telemetry.checkpoint(game)
+            while (game.moves < moves) {
+                val (slot, cell) = bot.choose(game)!!
+                game.place(slot, cell / 8, cell % 8)
+                graph.telemetry.recordMove(game, MoveTiming(900, 300, 0, System.currentTimeMillis()))
+            }
+            return game to bot
+        }
+        val past = record(older, .8, moves).first
+        past.forfeit()
+        graph.telemetry.checkpoint(past)
+        val bot = record(seed, .9, after.moves - 1).second
+        runBlocking { graph.telemetry.flush() }
+        graph.settings.update(look)
+        open(graph, { graph.session.engine != null && !graph.session.busy }) {
+            val s = graph.session
+            assertEquals(past.score, s.priorBest)
+            assertFalse(s.bestCelebrated)
+            val (slot, cell) = bot.choose(s.engine!!)!!
+            assertNotNull(s.grab(slot))
+            assertTrue(s.drop(slot, cell / 8, cell % 8, 0))
+            assertTrue(s.bestCelebrated)
+            // By the effect's own clock. Taking the picture is a frame of its own.
+            pumpUntil("$atMs ms") { s.fx.clockMs >= atMs - 20 }
+            assertTrue(shows("NEW BEST!"))
+            png(name)
+            idle(1500)
+            assertEquals(-1f, s.fx.clockMs, 0f)
+            assertTrue(shows("New best"))
+        }
+    }
+
+    @Test fun juicyNewBestClear() = newBest("v4_block_juicy_clear", 130) {
+        it.copy(theme = AppTheme.SUNSET_ARCADE, blockStyle = BlockStyle.GLOSSY_JELLY, juice = JuiceLevel.JUICY)
+    }
+
     private fun crystals(name: String, look: (AppSettings) -> AppSettings) {
         val graph = testGraph(name)
         graph.games.game = ActiveGame.CRYSTAL

@@ -45,6 +45,14 @@ class BlockArt(val palette: Palette, val style: BlockStyle, val cell: Float) {
     private val origin = Offset(gap, gap)
     private val full = Size(b, b)
     private val radius = CornerRadius(b * .2f)
+    /** How round this texture's outline is, as a share of the tile, for light that falls on a whole tile. */
+    val roundness = when (style) {
+        BlockStyle.GLOSSY_JELLY -> .34f
+        BlockStyle.MINIMAL_FLAT -> .15f
+        BlockStyle.WOOD_GRAIN, BlockStyle.MARBLE_STONE -> .12f
+        BlockStyle.QUILT_SOFT -> .1f
+        BlockStyle.BEVEL_TACTILE, BlockStyle.CRYSTAL_GLASS, BlockStyle.NEON_WIRE -> .2f
+    }
     private val edge = b * .065f
     private val lip = b * .085f
     private val hairline = Stroke((b * .035f).coerceAtLeast(1f))

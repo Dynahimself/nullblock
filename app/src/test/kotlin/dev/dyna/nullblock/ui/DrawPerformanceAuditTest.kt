@@ -397,6 +397,55 @@ class DrawPerformanceAuditTest {
         job.cancel()
     }
 
+    /**
+     * The fullest frames JUICY has: a piece still landing, two lines and a column going, paper, gold and a
+     * new best. The board leaves the landing tiles out and the effects draw them, so both are measured together.
+     */
+    @Test fun juicyLandingsAndClearsDrawWithoutAllocating() {
+        val g = PlayfieldGeometry(1080f, 1700f, 3f, TrayLayout.STANDARD)
+        val ink = FxInk(g.cell)
+        val piece = TrayPiece(PieceCatalog["SQUARE_3x3"])
+        val drag = DragController()
+        for (theme in listOf(AppTheme.HIGH_CONTRAST, AppTheme.SAKURA_CREAM)) for (style in listOf(BlockStyle.BEVEL_TACTILE, BlockStyle.GLOSSY_JELLY)) {
+            val art = BlockArt(theme.palette, style, g.cell)
+            val floor = BoardFloor(theme.palette, BoardSurface.CHECKER, 3f)
+            for (level in JuiceLevel.entries) {
+                val board = mixedBoard()
+                for (r in 2..4) for (c in 2..4) board.setCell(r * 8 + c, 0, SpecialTileType.NONE, 0)
+                for (c in 0..7) for (r in 2..3) if (c !in 2..4) board.setCell(r * 8 + c, (c % 8).toByte(), SpecialTileType.NONE, 0)
+                val fx = FxPlaybackController(RecordingFeedback())
+                fx.capture(board)
+                fx.stamp(piece, 2, 2)
+                val gone = BoardBitmask.row(2) or BoardBitmask.row(3)
+                board.clear(gone)
+                fx.play(FxIntensity.FULL, gone, Lines(0b1100), listOf(FxEvent.LineClearWave(Lines(0b1100), 300)), false, 4, 900, 7, false,
+                    juiceLevel = level, newBest = true)
+                assertEquals("three tiles of the piece stay", if (level == JuiceLevel.CALM) 0 else 3, fx.seating.countOneBits())
+                if (level == JuiceLevel.JUICY) assertTrue("a full sky: ${fx.particles.count}", fx.particles.count > 140)
+                val name = "$level $style $theme"
+                audit("block landing, $name") {
+                    board(board, art, floor, g, 3f, fx.seating)
+                    drawFx(fx, (it and 127).toFloat(), art, ink, g)
+                    fx.knock((it and 127).toFloat())
+                }
+                audit("block clear, $name") {
+                    board(board, art, floor, g, 3f, fx.seating)
+                    drawFx(fx, 90f + (it and 255), art, ink, g)
+                    fx.knock(90f + (it and 255))
+                }
+                audit("piece in hand, $name") {
+                    if (it == 0) {
+                        drag.begin(0, piece, 0uL, 300f, 1500f)
+                        drag.lift = 1f
+                        drag.flex = .1f
+                    }
+                    board(board, art, floor, g, 3f)
+                    floating(drag, piece, 216f, art, g, 3f)
+                }
+            }
+        }
+    }
+
     @Test fun aWaveChangeDrawAllocations() {
         val g = WordGeometry(10, 996f, 996f, 3f)
         val art = WordArt(AppTheme.CATPPUCCIN_MOCHA.palette, g.cell, 3f)

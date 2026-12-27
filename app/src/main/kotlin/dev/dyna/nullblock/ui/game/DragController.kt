@@ -1,5 +1,6 @@
 package dev.dyna.nullblock.ui.game
 
+import androidx.compose.animation.core.animate
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -24,6 +25,8 @@ class DragController {
         private set
     /** 0 is resting in the tray, 1 is board scale above the finger. */
     var lift by mutableFloatStateOf(0f)
+    /** How much larger the piece is than its lift alone would make it, as a share. Zero at rest. */
+    var flex by mutableFloatStateOf(0f)
     /** Snapped board cell of the piece's top-left corner, or -1. */
     var anchor by mutableIntStateOf(-1)
         private set
@@ -50,6 +53,7 @@ class DragController {
         startX = x
         grabY = y
         lift = 0f
+        flex = 0f
         anchor = -1
         lastCell = -1
         switches = 0
@@ -87,7 +91,11 @@ class DragController {
         held = false
         anchor = -1
         lift = 0f
+        flex = 0f
         slot = -1
         piece = null
     }
+
+    /** One swing of the piece in the air, ending where it began. */
+    internal suspend fun spring(kick: Kick) = animate(0f, 0f, kick.velocity, kick.spec) { value, _ -> flex = value }
 }

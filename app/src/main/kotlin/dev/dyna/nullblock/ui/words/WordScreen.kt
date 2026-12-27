@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.dyna.nullblock.data.AppSettings
+import dev.dyna.nullblock.data.JuiceLevel
 import dev.dyna.nullblock.data.LiveHudMode
 import dev.dyna.nullblock.ui.*
 import dev.dyna.nullblock.ui.components.*
@@ -50,14 +51,15 @@ fun WordScreen(session: WordSession, settings: AppSettings, onGame: (ActiveGame)
     val hud = session.hud
     val mode = engine.info.mode
     val over = session.report != null
-    val beating = session.report?.newBest == true || hud.score > 0 && hud.score == session.best && hud.words > 0
+    val beating = session.report?.newBest == true || hud.words > 0 && hud.score > session.priorBest
     Column(modifier.fillMaxSize().padding(horizontal = 14.dp).padding(top = 4.dp)) {
         GameHeader(ActiveGame.WORDS, onGame, onSeedSheet, onNewRun)
         Segmented(WordMode.entries, mode, session::switchMode, Modifier.fillMaxWidth().padding(top = 5.dp), height = 34.dp,
             strong = true, fitted = true) { it.label }
         Row(Modifier.fillMaxWidth().padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) { RollingScore(hud.score, engine.info.runId) }
-            if (mode == WordMode.ZEN) WaveBadge(hud) else StreakBadge(hud.streak)
+            if (mode == WordMode.ZEN) WaveBadge(hud, engine.info.runId, settings.juice)
+            else StreakBadge(hud.streak, engine.info.runId, settings.juice)
         }
         BestLine(session.best, beating) {
             if (settings.liveHud == LiveHudMode.MINIMAL)
@@ -125,10 +127,10 @@ private const val COLUMNS = 3
 // Badges
 
 @Composable
-private fun StreakBadge(streak: Int) {
+private fun StreakBadge(streak: Int, run: String, juice: JuiceLevel) {
     val p = LocalPalette.current
     StatusBadge("Streak", if (streak == 0) "–" else "$streak", if (streak >= STREAK_TOP) p.warning else p.accent, streak > 1,
-        "Streak $streak") {
+        "Streak $streak", run, maxOf(1, streak), juice) {
         // Full at the length where a streak adds no more to the multiplier.
         Canvas(Modifier.size(width = 52.dp, height = 6.dp)) {
             val gap = 2.dp.toPx()
@@ -143,9 +145,9 @@ private val STREAK_TOP = (1..20).first { WordFairnessSpec.multiplierQuarters(it,
 
 /** Zen counts and never warns. */
 @Composable
-private fun WaveBadge(hud: WordHud) {
+private fun WaveBadge(hud: WordHud, run: String, juice: JuiceLevel) {
     val p = LocalPalette.current
-    StatusBadge("Wave ${hud.wave}", "${hud.words}", p.zen, false, "Wave ${hud.wave}, ${hud.words} words") {
+    StatusBadge("Wave ${hud.wave}", "${hud.words}", p.zen, false, "Wave ${hud.wave}, ${hud.words} words", run, hud.wave, juice) {
         Text(if (hud.words == 1) "word" else "words", style = Type.tiny, color = p.legible(p.zen), maxLines = 1)
     }
 }

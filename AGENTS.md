@@ -18,14 +18,14 @@ Main code is under `app/src/main/kotlin/dev/dyna/nullblock/`, tests mirror it un
 | `audio/` | `GameFeedback.kt` is the one seam to sound and haptics. `Synth.kt` generates every clip |
 | `ui/NullBlockRoot.kt`, `NullBlockApp.kt` | Navigation, and the app-wide singletons |
 | `ui/LiveSession.kt` | Shared clock and run lifecycle behind all three `*Session.kt` files |
-| `ui/game/`, `ui/crystal/`, `ui/words/` | One folder per game: screen, canvas, FX, session, sheets. Gem outlines/pixels are in `GemShapes.kt`, facets in `GemFacets.kt`, finishes in `CrystalArt.kt`; letter tiles in `LetterTiles.kt` |
+| `ui/game/`, `ui/crystal/`, `ui/words/` | One folder per game: screen, canvas, FX, session, sheets. `ui/game/Juice.kt` holds HUD & Block juice timing; `ui/crystal/IdleHint.kt` is the one-shot 0-Hz idle hint shared by Crystal & Words (skipped in CIPHER). Gem outlines/pixels are in `GemShapes.kt`, facets in `GemFacets.kt`, finishes in `CrystalArt.kt`; letter tiles in `LetterTiles.kt` |
 | `ui/components/BoardFloor.kt` | Shared board floor surfaces (`RECESSED`, `CHECKER`, `SOFT_GLOW`) |
 | `ui/stats/` | Telemetry Lab |
 | `ui/theme/Palette.kt` | The only place that names a raw colour |
 | `scripts/laptop-build.sh` | Build and test entry point |
 | `flake.nix`, `nix/` | Waydroid desktop launcher |
 
-Tests to copy from: `ui/Harness.kt`, `ui/CrystalHarness.kt` and `ui/WordHarness.kt` drive the UI. `crystal/Reference.kt` and `words/WordReference.kt` are independent rule oracles.
+Tests to copy from: `ui/Harness.kt`, `ui/CrystalHarness.kt` and `ui/WordHarness.kt` drive the UI (`DrawMeter` in `CrystalPlayfieldTest.kt` measures draw allocs). `crystal/Reference.kt` and `words/WordReference.kt` are independent rule oracles. Traps: time FX screenshots by `fx.clockMs` (not elapsed wall time); set light themes before opening the test phone so status-bar insets stay intact; test results-card visibility by pixels since it composes immediately and fades in.
 
 ## Build and test
 

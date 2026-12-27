@@ -9,11 +9,15 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.withTransform
 import dev.dyna.nullblock.data.WordFxDensity
+import dev.dyna.nullblock.ui.crystal.HINT_MS
+import dev.dyna.nullblock.ui.crystal.ShardPool
+import dev.dyna.nullblock.ui.crystal.hintGlow
 import dev.dyna.nullblock.words.WordAbility
 import dev.dyna.nullblock.words.WordGrid
 import dev.dyna.nullblock.words.WordPath
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -41,14 +45,41 @@ internal fun arriving(fx: WordFxController, now: Float, cell: Int, size: Int): F
     return easeOut(unit(now, fx.dealtAt + fx.tier.enter * .5f * turn, fx.tier.enter * .5f))
 }
 
+/**
+ * How much larger letter [i] of the word just found is drawn. It hops as the closing pill passes under it,
+ * and the last one leaves the page on the very beat on which the pill snaps shut.
+ */
+private fun hop(fx: WordFxController, now: Float, i: Int): Float =
+    if (fx.juice.hop == 0f) 1f else 1 + fx.juice.hop * fx.juice.swing((now - fx.tier.lock * i / max(1, fx.found.length - 1)) / fx.juice.hopMs)
+
+/** The letters of a board on which [fx] has a word closing at [now]. */
+internal fun DrawScope.hoppingLetters(fx: WordFxController, now: Float, grid: WordGrid, art: WordArt, g: WordGeometry) {
+    val ink = art.tiles.ink
+    val path = fx.found
+    with(art.letters) {
+        for (i in 0 until g.size * g.size) if (i !in path) letter(grid.letter(i), g.centerX(i), g.centerY(i), ink)
+        // Drawn last, so that a letter in the air is over its neighbours.
+        for (i in 0 until path.length) {
+            val cell = path[i]
+            val scale = hop(fx, now, i)
+            letter(grid.letter(cell), g.centerX(cell), g.centerY(cell) - g.cell * .7f * (scale - 1), ink, scale = scale)
+        }
+    }
+}
+
 /** The letters while one wave replaces another. */
 internal fun DrawScope.dealLetters(fx: WordFxController, now: Float, next: WordGrid, art: WordArt, g: WordGeometry) {
     val old = fx.solved?.grid ?: return
     val ink = art.tiles.ink
+    // Nothing leaves before the last word has had its moment.
+    if (now < fx.clearedAt) return hoppingLetters(fx, now, old, art, g)
     with(art.letters) {
         if (now < fx.dealtAt) for (i in 0 until old.size * old.size) {
             val t = leaving(fx, now, i, old.size)
-            letter(old.letter(i), g.centerX(i), g.centerY(i) + g.cell * .25f * t * t, ink, 1 - t, 1 - .35f * t)
+            // The end of the last word may still be in the air.
+            var scale = 1 - .35f * t
+            if (now < fx.pillLasts) for (k in 0 until fx.found.length) if (fx.found[k] == i) scale *= hop(fx, now, k)
+            letter(old.letter(i), g.centerX(i), g.centerY(i) + g.cell * .25f * t * t, ink, 1 - t, scale)
         } else for (i in 0 until next.size * next.size) {
             val t = arriving(fx, now, i, next.size)
             letter(next.letter(i), g.centerX(i), g.centerY(i) - g.cell * .55f * (1 - t), ink, t)
@@ -66,9 +97,54 @@ internal fun DrawScope.drawWordLight(fx: WordFxController, now: Float, art: Word
         if (fx.found.exists) lockIn(fx, now, art, g)
         for (i in 0 until fx.runes) flare(fx, i, now, art, g)
         if (fx.hinted.exists) reveal(fx, now, art, g)
+        if (fx.hintCell >= 0) halo(fx, now, art, g)
         if (fx.clearedAt >= 0f && now > fx.clearedAt) if (fx.finale) finale(fx, now, art, g) else ripple(fx, now, art, g)
     }
+    if (fx.hintCell >= 0) coin(fx, now, art, g)
+    fx.cheer?.let { gild(now - it.atMs, it.lifeMs, art, g) }
     sparks(fx, now, art, g)
+}
+
+/** The edge of the board turns to gold for as long as a new best is cheered. */
+private fun DrawScope.gild(age: Float, life: Float, art: WordArt, g: WordGeometry) {
+    if (age <= 0f || age >= life) return
+    val alpha = unit(age, 0f, 90f) * (1 - unit(age, life * .55f, life * .45f))
+    val at = Offset(g.wellLeft, g.wellTop)
+    drawRoundRect(art.palette.ember, at, Size(g.well, g.well), CornerRadius(g.corner), art.glow, .4f * alpha)
+    drawRoundRect(art.palette.nova, at, Size(g.well, g.well), CornerRadius(g.corner), art.edge, alpha)
+}
+
+/** The two rings an idle hint sends out, one per breath. */
+private fun DrawScope.halo(fx: WordFxController, now: Float, art: WordArt, g: WordGeometry) {
+    val t = unit(now, 0f, HINT_MS)
+    val beat = (t * 2) % 1f
+    drawCircle(art.pointer, g.cell * (.5f + .62f * easeOut(beat)), Offset(g.centerX(fx.hintCell), g.centerY(fx.hintCell)),
+        hintGlow(t) * (1 - beat), art.ring(beat))
+}
+
+/**
+ * The idle hint: the first letter of a word nobody has found yet becomes a lit coin and breathes twice.
+ * It has nothing in common with the brackets of a paid hint, which stay on the board.
+ */
+private fun DrawScope.coin(fx: WordFxController, now: Float, art: WordArt, g: WordGeometry) {
+    val grid = fx.hintGrid ?: return
+    val t = unit(now, 0f, HINT_MS)
+    val glow = hintGlow(t)
+    if (glow <= 0f) return
+    val p = art.palette
+    val x = g.centerX(fx.hintCell)
+    val y = g.centerY(fx.hintCell)
+    drawCircle(art.pointer, g.cell * (.44f + .06f * glow), Offset(x, y), glow)
+    with(art.letters) { letter(grid.letter(fx.hintCell), x, y, art.pointed, glow, 1 + .18f * glow) }
+    // One glint runs round the rim of the coin.
+    val turn = (t * 1.5f - .3f) * 2 * PI.toFloat()
+    withTransform({
+        translate(x + cos(turn) * g.cell * .47f, y + sin(turn) * g.cell * .47f)
+        scale(.34f * glow, .34f * glow, Offset.Zero)
+    }) {
+        drawPath(art.star, p.nova)
+        drawCircle(p.specular, g.cell * .16f, Offset.Zero)
+    }
 }
 
 /** A pill over part of [path], from one letter to another, counted from its start. */
@@ -224,14 +300,26 @@ private fun DrawScope.sparks(fx: WordFxController, now: Float, art: WordArt, g: 
     for (i in 0 until pool.count) {
         val t = (now - pool.bornMs[i]) / pool.lifeMs[i]
         if (t < 0f || t >= 1f) continue
-        val size = max(0f, pool.size[i] * sin(t * PI.toFloat()))
         val hue = pool.color[i]
+        if (!pool.twinkle[i]) {
+            // A scrap of paper turns over as it falls, which is all that tells it from a dot.
+            val wide = g.cell * pool.size[i] * 1.25f
+            val high = wide * (.16f + .5f * abs(cos(pool.spin[i] * 4f + t * 9f)))
+            withTransform({
+                translate(g.boardLeft + pool.x[i] * g.cell, g.boardTop + pool.y[i] * g.cell)
+                rotate(pool.spin[i] * (90f + 260f * t), Offset.Zero)
+            }) {
+                drawRoundRect(p.blocks[hue], Offset(-wide / 2, -high / 2), Size(wide, high), CornerRadius(wide * .12f), alpha = 1 - t * t * t)
+            }
+            continue
+        }
+        val size = max(0f, pool.size[i] * sin(t * PI.toFloat()))
         withTransform({
             translate(g.boardLeft + pool.x[i] * g.cell, g.boardTop + pool.y[i] * g.cell)
             rotate(pool.spin[i] * 60f, Offset.Zero)
             scale(size, size, Offset.Zero)
         }) {
-            drawPath(art.star, if (hue < 0) p.nova else p.blockGlows[hue], .95f)
+            drawPath(art.star, if (hue >= 0) p.blockGlows[hue] else if (hue == ShardPool.GOLD) p.nova else p.ember, .95f)
             drawCircle(p.specular, g.cell * .14f, Offset.Zero)
         }
     }

@@ -9,18 +9,26 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import dev.dyna.nullblock.audio.GameFeedback
 import dev.dyna.nullblock.audio.Haptic
 import dev.dyna.nullblock.audio.Sfx
 import dev.dyna.nullblock.data.AppSettings
+import dev.dyna.nullblock.data.JuiceLevel
+import dev.dyna.nullblock.data.WordFxDensity
 import dev.dyna.nullblock.data.WordTelemetryRepository
 import dev.dyna.nullblock.engine.SeedCode
 import dev.dyna.nullblock.telemetry.WordPace
 import dev.dyna.nullblock.telemetry.WordRunSummary
 import dev.dyna.nullblock.ui.LiveSession
+import dev.dyna.nullblock.ui.crystal.IdleHint
 import dev.dyna.nullblock.words.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 /** Header, badge, bank and live-strip figures, rebuilt once per action. */
@@ -84,9 +92,33 @@ class WordSession(
     var aim by mutableIntStateOf(-1)
         private set
 
+    var priorBest by mutableLongStateOf(0L)
+        private set
     private var pace = WordPace(0, 0, 0)
-    private var bestBefore = 0L
+    /** A run beats the old best once. Later words only raise a best that is already its own. */
+    private var bestCelebrated = false
+    /**
+     * CIPHER never hints for free. Showing where a hidden word starts is what its PING sells for charge,
+     * and a pointer that comes to whoever waits would make that worthless.
+     */
+    private val idle = IdleHint(scope, ready = {
+        active && !busy && !pressing && report == null && engine?.let { !it.isOver && it.info.mode != WordMode.CIPHER } == true
+    }, show = ::pointOut)
+    private var pressing = false
+    /** Bumped whenever the board leaves the screen, so that no return goes unnoticed, however quick. */
+    private var departures by mutableIntStateOf(0)
+    internal val hintPending get() = idle.waiting
 
+    init {
+        // The board came up, a run was dealt or the setting moved: the wait for a hint begins again.
+        scope.launch {
+            combine(snapshotFlow { departures to engine.takeIf { active && !busy } },
+                settings.map { it.swapHint }.distinctUntilChanged()) { _, _ -> }.collect { awaitIdle() }
+        }
+    }
+
+    /** How much spring the letters have under the finger. OFF is for people who want none of it. */
+    internal val juice get() = settings.value.let { if (it.wordFx == WordFxDensity.OFF) JuiceLevel.CALM else it.juice }
     val mode get() = engine?.info?.mode ?: memory.mode
     /** What the next run is about, unless the calendar decides. */
     val category get() = engine?.info?.takeIf { it.mode != WordMode.DAILY }?.category ?: memory.category
@@ -110,12 +142,20 @@ class WordSession(
         if (game.isOver) finish(game)
     }
 
-    override fun stopFx() = fx.cancel()
+    override fun stopFx() {
+        idle.cancel()
+        fx.cancel()
+    }
+
+    override fun onHidden() {
+        stopFx()
+        departures++
+    }
 
     /** The clock or the player ended the run. A solved board ends itself, inside [swipe]. */
     private fun finish(game: WordEngine) {
         aim = -1
-        fx.cancel()
+        stopFx()
         watch(telemetry.checkpoint(game))
         // Leaving a Zen run is a choice, not a defeat, so it does not sound like one.
         val chosen = game.info.mode == WordMode.ZEN
@@ -134,7 +174,7 @@ class WordSession(
     fun switchMode(next: WordMode) {
         if (engine?.info?.mode == next || busy) return
         aim = -1
-        fx.cancel()
+        stopFx()
         transition {
             checkpoint()
             open(next)
@@ -161,7 +201,7 @@ class WordSession(
     fun startRun(info: WordRunInfo) {
         if (busy) return
         aim = -1
-        fx.cancel()
+        stopFx()
         if (info.mode != WordMode.DAILY) memory.category = info.category
         transition {
             checkpoint()
@@ -178,7 +218,7 @@ class WordSession(
     fun resetAll(done: (Boolean) -> Unit) {
         val next = mode
         aim = -1
-        fx.cancel()
+        stopFx()
         transition {
             engine = null
             report = null
@@ -203,9 +243,11 @@ class WordSession(
     private fun begin(info: WordRunInfo) = WordEngine(info).also { watch(telemetry.checkpoint(it)) }
 
     private suspend fun adopt(game: WordEngine, history: WordPace) {
-        bestBefore = attempt("Best score is unavailable.") { telemetry.bestScore(game.info.mode) } ?: 0L
-        best = maxOf(bestBefore, game.score)
-        fx.cancel()
+        priorBest = attempt("Best score is unavailable.") { telemetry.bestScore(game.info.mode) } ?: 0L
+        best = maxOf(priorBest, game.score)
+        // A resumed run that had already won its fanfare does not get another.
+        bestCelebrated = game.score > priorBest
+        stopFx()
         engine = game
         pace = history
         report = null
@@ -242,13 +284,49 @@ class WordSession(
             WordSwipe.REPEAT -> {
                 // Already in the bank. A nod, and no playback: there is nothing new to show.
                 feedback.play(Haptic.GRID_TICK)
+                awaitIdle()
                 return result
             }
             WordSwipe.IGNORED -> return result
         }
-        fx.play(settings.value.wordFx, game.events, calm = game.info.mode == WordMode.ZEN)
+        fx.play(settings.value.wordFx, game.events, game.info.mode == WordMode.ZEN, settings.value.juice, record(game.score))
         refresh()
         return result
+    }
+
+    /** [score] if it has just become the first ever to beat a best worth beating, or zero. */
+    private fun record(score: Long): Long {
+        if (bestCelebrated || priorBest <= 0 || score <= priorBest) return 0
+        bestCelebrated = true
+        return score
+    }
+
+    // The idle hint
+
+    /** A finger is on the board: nothing is pending and nothing glows until it lifts. */
+    fun pressed() {
+        pressing = true
+        idle.cancel()
+        fx.endHint()
+    }
+
+    fun released() {
+        pressing = false
+        awaitIdle()
+    }
+
+    /** Everything the player does ends up here. One wait begins, from the moment the board is still. */
+    private fun awaitIdle() {
+        fx.endHint()
+        idle.restart(settings.value.swapHint, if (fx.clockMs < 0f) 0L else (fx.durationMs - fx.clockMs).toLong())
+    }
+
+    /** Lights the first letter of the first word in the bank that is still open. It gives nothing else away. */
+    private fun pointOut() {
+        val game = engine ?: return
+        if (!fx.settled) return
+        val index = game.puzzle.words.indices.firstOrNull { !game.isFound(it) } ?: return
+        fx.hint(settings.value.wordFx, game.puzzle.grid, game.puzzle.words[index].path.start, settings.value.juice)
     }
 
     // Cipher
@@ -280,7 +358,7 @@ class WordSession(
         // The choice was for this hint. Kept, it would lock every key the same clue has no more use for.
         aim = -1
         watch(telemetry.checkpoint(game))
-        fx.play(settings.value.wordFx, game.events)
+        fx.play(settings.value.wordFx, game.events, juiciness = settings.value.juice)
         refresh()
         return true
     }
@@ -302,11 +380,12 @@ class WordSession(
         best = maxOf(best, game.score)
         val reason = game.endReason
         if (reason != null && report == null) {
-            report = WordRunReport(game.info, game.score, bestBefore, game.score > bestBefore, reason, game.words,
+            report = WordRunReport(game.info, game.score, priorBest, game.score > priorBest, reason, game.words,
                 game.puzzle.words.size, totals.waves, totals.wordsPerMinute, totals.accuracy, pace.avgFindMs, game.falseSwipes,
                 totals.hints, totals.maxStreak, game.activePlayMs)
         }
         revision++
         syncClock()
+        awaitIdle()
     }
 }

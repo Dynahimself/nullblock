@@ -4,6 +4,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -11,6 +12,7 @@ import dev.dyna.nullblock.audio.GameFeedback
 import dev.dyna.nullblock.audio.Haptic
 import dev.dyna.nullblock.audio.Sfx
 import dev.dyna.nullblock.data.FxIntensity
+import dev.dyna.nullblock.data.JuiceLevel
 import dev.dyna.nullblock.engine.BoardView
 import dev.dyna.nullblock.engine.Lines
 import dev.dyna.nullblock.engine.SpecialTileType
@@ -32,7 +34,7 @@ internal class ParticlePool {
     val spin = FloatArray(CAPACITY)
     val bornMs = FloatArray(CAPACITY)
     val lifeMs = FloatArray(CAPACITY)
-    /** A block hue, or [MOTE] for a soft spark of relief. */
+    /** A block hue, [FLAKE] plus one for paper, [MOTE] for a soft spark of relief or [GOLD] for a star. */
     val color = IntArray(CAPACITY)
     private val pull = FloatArray(CAPACITY)
     var count = 0
@@ -86,6 +88,44 @@ internal class ParticlePool {
         }
     }
 
+    /** Paper thrown towards ([aimX], [aimY]) in a loose fan, fluttering down in every hue. */
+    fun toss(limit: Int, n: Int, cx: Float, cy: Float, aimX: Float, aimY: Float, atMs: Float) {
+        repeat(min(n, limit - count)) {
+            val i = count++
+            val v = .55f + .75f * random()
+            x[i] = cx
+            y[i] = cy
+            vx[i] = aimX * v + (random() - .5f) * 3.6f
+            vy[i] = aimY * v + (random() - .5f) * 3.6f
+            size[i] = .16f + .1f * random()
+            spin[i] = (random() - .5f) * 2.4f
+            bornMs[i] = atMs + 70f * random()
+            lifeMs[i] = 400f + 170f * random()
+            color[i] = FLAKE + (random() * 8).toInt().coerceAtMost(7)
+            pull[i] = 15f
+        }
+    }
+
+    /** Stars of gold thrown out from behind a headline [halfWidth] cells wide either way, most of them at once. */
+    fun gild(limit: Int, n: Int, cx: Float, cy: Float, halfWidth: Float, atMs: Float, withinMs: Float) {
+        repeat(min(n, limit - count)) {
+            val i = count++
+            val side = random() * 2 - 1
+            val up = if (random() < .58f) -1f else 1f
+            val late = it / n.toFloat()
+            x[i] = cx + side * halfWidth
+            y[i] = cy + up * (.25f + .35f * random())
+            vx[i] = side * 4.6f + (random() - .5f) * 3f
+            vy[i] = up * (2.6f + 6.2f * random())
+            size[i] = .13f + .17f * random()
+            spin[i] = (random() - .5f) * .8f
+            bornMs[i] = atMs + withinMs * late * late
+            lifeMs[i] = 380f + 260f * random()
+            color[i] = GOLD
+            pull[i] = 6f
+        }
+    }
+
     fun step(nowMs: Float, deltaMs: Float) {
         val dt = min(deltaMs, 34f) / 1000f
         for (i in 0 until count) {
@@ -98,16 +138,19 @@ internal class ParticlePool {
     }
 
     companion object {
-        const val CAPACITY = 96
+        const val CAPACITY = 160
         const val MOTE = 8
+        const val GOLD = 9
+        const val FLAKE = 16
     }
 }
 
 /**
- * Turns one finished engine action into at most [MAX_MS] of choreography, or [RELIEF_MS] for the
- * slow breath of Zen Relief. The board already holds the result: this replays what left it. All storage is allocated up front, one
- * [run] loop drives every effect, and the loop returns as soon as the last one ends, after
- * which nothing requests a frame until the next action.
+ * Turns one finished engine action into at most [MAX_MS] of choreography. Only three things last longer:
+ * the slow breath of Zen Relief, a JUICY clear and the one new best a run can have. The board already
+ * holds the result: this replays what left it. All storage is allocated up front, one [run] loop
+ * drives every effect, and the loop returns as soon as the last one ends, after which nothing
+ * requests a frame until the next action.
  */
 @Stable
 class FxPlaybackController(private val feedback: GameFeedback) {
@@ -123,6 +166,14 @@ class FxPlaybackController(private val feedback: GameFeedback) {
         private set
     var intensity = FxIntensity.FULL
         private set
+    internal var juice = BlockJuice.of(JuiceLevel.LIVELY, FxIntensity.FULL)
+        private set
+    private var settling by mutableLongStateOf(0L)
+    /**
+     * Tiles still settling after a drop. The board leaves their cells open and the effects draw them, so
+     * the board itself is recorded once when a piece lands and once when it has come to rest.
+     */
+    internal val seating get() = settling.toULong()
 
     // The board as it stood when the action landed, before anything was removed.
     internal val colors = ByteArray(64)
@@ -142,6 +193,12 @@ class FxPlaybackController(private val feedback: GameFeedback) {
     internal var purged = 0uL
         private set
     internal var perfectAt = -1f
+        private set
+    /** When this move's new best is called out, or -1. */
+    internal var bestAt = -1f
+        private set
+    /** How hard the board is knocked, as a share of its size. */
+    internal var punch = 0f
         private set
     /** Cells and lines that dissolve calmly instead of bursting. */
     internal var relief = 0uL
@@ -190,11 +247,15 @@ class FxPlaybackController(private val feedback: GameFeedback) {
     /**
      * [removed] is every cell that was filled at [capture] or [stamp] and is empty now. The part of
      * it in [relief] left through Zen Relief along [reliefLines], after any lines the move cleared.
+     * [newBest] marks the one move of a run that takes it past the best score there was.
      */
     fun play(level: FxIntensity, removed: ULong, cleared: Lines, events: List<FxEvent>, perfect: Boolean,
-        streak: Int, points: Long, newSlots: Int, over: Boolean, reliefLines: Lines = Lines(0), relief: ULong = 0uL) {
+        streak: Int, points: Long, newSlots: Int, over: Boolean, reliefLines: Lines = Lines(0), relief: ULong = 0uL,
+        juiceLevel: JuiceLevel = JuiceLevel.LIVELY, newBest: Boolean = false) {
         this.removed = removed
         intensity = level
+        juice = BlockJuice.of(juiceLevel, level)
+        val rich = level != FxIntensity.MINIMAL
         lines = cleared
         dealt = newSlots
         var last = 0
@@ -214,6 +275,8 @@ class FxPlaybackController(private val feedback: GameFeedback) {
             }
             cue(reliefAt, Sfx.ZEN_RELIEF, Haptic.DROP)
         }
+        // After the clear has had its say, and before anything that could crowd it out of the cues.
+        if (newBest) cue(if (cleared.count > 0) 150f else 50f, Sfx.NEW_BEST, Haptic.CLEAR)
         for (index in events.indices) {
             val e = events[index]
             val at = e.wave * step
@@ -253,26 +316,48 @@ class FxPlaybackController(private val feedback: GameFeedback) {
             cue(24f, Sfx.clear(streak + cleared.count - 1), if (cleared.count > 1 || streak > 2) Haptic.COMBO else Haptic.CLEAR)
         }
         if (perfectAt >= 0f) cue(perfectAt, Sfx.PERFECT_CLEAR, Haptic.BLAST)
-        if (over) cue(300f, Sfx.GAME_OVER, Haptic.GAME_OVER)
+        // A fanfare is not cut short by the end of the run. The results are on their way in by then.
+        if (over) cue(if (newBest && rich) 640f else 300f, Sfx.GAME_OVER, Haptic.GAME_OVER)
 
-        if (level != FxIntensity.MINIMAL) {
-            val limit = if (level == FxIntensity.FULL) ParticlePool.CAPACITY else ParticlePool.CAPACITY / 3
+        val blasts = (0 until marks).count { markKind[it] == MARK_NOVA || markKind[it] == MARK_PRISM }
+        val force = cleared.count + blasts + if (perfect) 2 else 0
+        punch = if (force == 0) 0f else juice.punch * min(2f, .7f + .3f * force)
+        settling = if (juice.landMs > 0f) (landed and removed.inv()).toLong() else 0L
+
+        if (rich) {
+            val limit = if (level == FxIntensity.FULL) juice.particles else juice.particles / 3
+            if (newBest) {
+                bestAt = 50f
+                particles.gild(limit, juice.gold, 4f, headline(origin / 8 + .5f), 3f, bestAt + 40f, juice.bestMs * .3f)
+            }
+            if (cleared.count > 1 || perfect) confetti(limit)
             scatter(limit, removed and relief.inv())
             for (n in 0..63) {
                 val i = n * 27 % 64
                 if ((relief shr i) and 1uL != 0uL) particles.rise(limit, 3, i % 8 + .5f, i / 8 + .5f, vanishAt[i] + 60f)
             }
-            if (relief != 0uL) {
-                callout = Callout("ZEN RELIEF", "BREATHING ROOM", 4f, false, CalloutTone.ZEN, reliefAt, RELIEF_MS - reliefAt)
-            } else if (cleared.count > 0 || perfect) callout = describe(cleared.count, streak, points, perfect)
+            callout = when {
+                newBest -> Callout("NEW BEST!", when {
+                    relief != 0uL -> "ZEN RELIEF"
+                    cleared.count > 0 || perfect -> describe(cleared.count, streak, points, perfect).let {
+                        if (it.title.startsWith("+")) it.title else "${it.title}  +$points"
+                    }
+                    else -> ""
+                }, origin / 8 + .5f, true, CalloutTone.GOLD, bestAt, juice.bestMs - bestAt)
+                relief != 0uL -> Callout("ZEN RELIEF", "BREATHING ROOM", 4f, false, CalloutTone.ZEN, reliefAt, RELIEF_MS - reliefAt)
+                cleared.count > 0 || perfect -> describe(cleared.count, streak, points, perfect)
+                else -> null
+            }
         }
 
         durationMs = when {
-            relief != 0uL -> if (level == FxIntensity.MINIMAL) 260f else RELIEF_MS
-            callout != null || over -> MAX_MS
+            newBest && rich -> max(juice.bestMs, if (relief != 0uL) RELIEF_MS else 0f)
+            relief != 0uL -> if (rich) RELIEF_MS else 260f
+            callout != null -> juice.clearMs
+            over -> MAX_MS
             removed != 0uL || marks > 0 -> min(MAX_MS, last * step + 340f)
             newSlots != 0 -> 230f
-            else -> 170f
+            else -> max(170f, juice.landMs + 5f)
         }
         // Position zero is drawn and heard at once, not a frame after the finger lifts.
         clockMs = 0f
@@ -295,6 +380,7 @@ class FxPlaybackController(private val feedback: GameFeedback) {
                 val elapsed = min((now - startNanos) / 1e6f, durationMs)
                 particles.step(elapsed, (now - lastNanos) / 1e6f)
                 lastNanos = now
+                if (settling != 0L && elapsed >= juice.landMs) settling = 0L
                 clockMs = elapsed
             }
         }
@@ -335,6 +421,9 @@ class FxPlaybackController(private val feedback: GameFeedback) {
         cues = 0
         fired = 0
         perfectAt = -1f
+        bestAt = -1f
+        punch = 0f
+        settling = 0L
         relief = 0uL
         reliefLines = Lines(0)
         reliefAt = -1f
@@ -342,6 +431,9 @@ class FxPlaybackController(private val feedback: GameFeedback) {
         callout = null
         particles.clear()
     }
+
+    /** How much larger the board is than itself at [now], as a share. Zero at rest. */
+    internal fun knock(now: Float) = if (punch == 0f) 0f else punch * BlockJuice.knock(now - PUNCH_AT)
 
     /** The first wave that reaches a removed cell, plus travel time from that wave's source. */
     private fun arrival(cell: Int, cleared: Lines, events: List<FxEvent>, step: Float): Float {
@@ -372,6 +464,16 @@ class FxPlaybackController(private val feedback: GameFeedback) {
 
     private fun distance(a: Int, b: Int) = max(abs(a / 8 - b / 8), abs(a % 8 - b % 8)).toFloat()
 
+    /** From every corner towards the middle. The upper two throw flatter, since paper falls anyway. */
+    private fun confetti(limit: Int) {
+        for (corner in 0..3) {
+            val right = corner % 2 == 1
+            val low = corner > 1
+            particles.toss(limit, juice.confetti, if (right) 7.9f else .1f, if (low) 7.9f else .1f, if (right) -9f else 9f,
+                if (low) -12f else 2f, 40f)
+        }
+    }
+
     private fun scatter(limit: Int, removed: ULong) {
         val blast = marks > 0
         for (m in 0 until marks) {
@@ -392,8 +494,8 @@ class FxPlaybackController(private val feedback: GameFeedback) {
         for (n in 0..63) {
             val i = n * 27 % 64
             if ((removed shr i) and 1uL == 0uL) continue
-            particles.burst(limit, min(each, 6), i % 8 + .5f, i / 8 + .5f, colors[i].toInt(), vanishAt[i] + 30f,
-                if (blast) 7f else 5.5f)
+            particles.burst(limit, min(each, juice.perTile), i % 8 + .5f, i / 8 + .5f, colors[i].toInt(), vanishAt[i] + 30f,
+                if (blast) max(7f, juice.throwSpeed) else juice.throwSpeed)
         }
     }
 
@@ -418,8 +520,11 @@ class FxPlaybackController(private val feedback: GameFeedback) {
             else -> "+$points"
         }
         return Callout(title, detail, origin / 8 + .5f, perfect || count >= 2,
-            if (perfect) CalloutTone.GOLD else CalloutTone.PLAIN)
+            if (perfect) CalloutTone.GOLD else CalloutTone.PLAIN, lifeMs = juice.clearMs)
     }
+
+    /** Where a headline really lands: the board's edge holds it back. */
+    private fun headline(row: Float) = row.coerceIn(1.1f, 6.9f)
 
     private fun mark(kind: Int, cell: Int, at: Float) {
         if (marks == MARKS) return
@@ -457,8 +562,10 @@ class FxPlaybackController(private val feedback: GameFeedback) {
         const val RELIEF_MS = 980f
         internal const val DISSOLVE_MS = 430f
         internal const val SWEEP_MS = 17f
+        /** The board is hit as the first tiles go. */
+        internal const val PUNCH_AT = 24f
         private const val MARKS = 40
-        private const val CUES = 10
+        private const val CUES = 12
         internal const val MARK_NOVA = 0
         internal const val MARK_PRISM = 1
         internal const val MARK_CRACK = 2

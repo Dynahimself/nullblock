@@ -65,6 +65,9 @@ fun CrystalPlayfield(session: CrystalSession, modifier: Modifier = Modifier) {
             val now = fx.clockMs
             translationX = fx.shake(now, vertical = false) * density
             translationY = fx.shake(now, vertical = true) * density
+            val zoom = fx.zoom(now)
+            scaleX = zoom
+            scaleY = zoom
         }
         Box(Modifier.fillMaxSize().crystalInput(session, touch) { currentGeometry }) {
             Canvas(Modifier.fillMaxSize().graphicsLayer()) { crystalWell(floor, geometry, density) }
@@ -72,7 +75,7 @@ fun CrystalPlayfield(session: CrystalSession, modifier: Modifier = Modifier) {
                 session.revision
                 fx.trigger
                 val now = fx.boardMs
-                if (now >= 0f) drawMotion(fx, now, art, ink, geometry)
+                if (now >= 0f) drawMotion(fx, now, art, ink, geometry, touch.held)
                 else session.engine?.let { gems(it.board, touch.held, session.aim, art, geometry) }
             }
             Canvas(Modifier.fillMaxSize().graphicsLayer()) {
@@ -85,6 +88,8 @@ fun CrystalPlayfield(session: CrystalSession, modifier: Modifier = Modifier) {
                 if (now >= 0f) drawLight(fx, now, art, ink, geometry)
             }
             BoardCallout(fx.callout, { fx.clockMs }, geometry.wellLeft + geometry.well / 2, geometry.boardTop, geometry.board,
+                geometry.cell)
+            BoardCallout(fx.cheer, { fx.clockMs }, geometry.wellLeft + geometry.well / 2, geometry.boardTop, geometry.board,
                 geometry.cell)
         }
     }
@@ -109,11 +114,16 @@ private fun Modifier.crystalInput(session: CrystalSession, touch: CrystalTouch, 
             val cell = geometry().cellAt(down.position.x, down.position.y)
             if (cell < 0 || !session.canPlay) return@awaitEachGesture
             down.consume()
+            session.pressed()
             // A tap on a moving board asks it to hurry, and nothing more: the gem it lands on may be gone already.
             val hurrying = !session.fx.settled
             session.fx.hurry()
-            if (session.aim == CrystalAim.NONE) swipeOrTap(session, touch, geometry, down, cell, hurrying)
-            else takeAim(session, touch, geometry, down, cell)
+            try {
+                if (session.aim == CrystalAim.NONE) swipeOrTap(session, touch, geometry, down, cell, hurrying)
+                else takeAim(session, touch, geometry, down, cell)
+            } finally {
+                session.released()
+            }
         }
     }
 
@@ -232,7 +242,7 @@ internal fun DrawScope.reticle(board: CrystalBoardView, session: CrystalSession,
         val tint = if (aim == CrystalAim.SHATTER) p.danger else p.accent
         drawRoundRect(tint, Offset(g.wellLeft, g.wellTop), Size(g.well, g.well), CornerRadius(13 * density), strokes.highlight)
         val cell = touch.aimed
-        if (cell < 0 || session.fx.boardMs >= 0f) return
+        if (cell < 0 || session.fx.moving) return
         val special = board.special(cell)
         val barred = aim == CrystalAim.TRANSMUTE && special != CrystalSpecial.NONE
         if (!barred) {
@@ -250,19 +260,20 @@ internal fun DrawScope.reticle(board: CrystalBoardView, session: CrystalSession,
         return
     }
     val chosen = touch.selected
-    if (chosen >= 0 && session.fx.boardMs < 0f) {
+    if (chosen >= 0 && !session.fx.moving) {
         // Where a second tap would swap. Outlines only: these gems are being weighed up, not marked.
         if (chosen % 8 > 0) frame(g, chosen - 1, density, p.accent, 0f, strokes, .5f)
         if (chosen % 8 < 7) frame(g, chosen + 1, density, p.accent, 0f, strokes, .5f)
         if (chosen > 7) frame(g, chosen - 8, density, p.accent, 0f, strokes, .5f)
         if (chosen < 56) frame(g, chosen + 8, density, p.accent, 0f, strokes, .5f)
         frame(g, chosen, density, p.accent, .24f, strokes)
-        if (touch.held != chosen) with(art) {
+        // A hint may lean the very gem that was chosen. It must not stand still on top of itself.
+        if (touch.held != chosen && session.fx.hintFrom < 0) with(art) {
             drawGem(g.boardLeft + chosen % 8 * g.cell, g.boardTop + chosen / 8 * g.cell, board.color(chosen), board.special(chosen), 1.08f)
         }
     }
     val held = touch.held
-    if (held >= 0 && session.fx.boardMs < 0f) with(art) {
+    if (held >= 0 && !session.fx.moving) with(art) {
         drawGem(g.boardLeft + (held % 8 + touch.leanX) * g.cell, g.boardTop + (held / 8 + touch.leanY) * g.cell, board.color(held),
             board.special(held), 1.1f)
     }

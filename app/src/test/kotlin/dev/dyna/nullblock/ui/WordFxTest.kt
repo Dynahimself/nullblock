@@ -3,6 +3,7 @@ package dev.dyna.nullblock.ui
 import androidx.compose.runtime.BroadcastFrameClock
 import dev.dyna.nullblock.audio.Haptic
 import dev.dyna.nullblock.audio.Sfx
+import dev.dyna.nullblock.data.JuiceLevel
 import dev.dyna.nullblock.data.WordFxDensity
 import dev.dyna.nullblock.ui.crystal.ShardPool
 import dev.dyna.nullblock.ui.words.WordFxController
@@ -57,6 +58,8 @@ class WordFxTest {
         assertEquals(what, -1f, dealMs)
         assertEquals(what, 0f, durationMs)
         assertNull(what, callout)
+        assertNull(what, cheer)
+        assertEquals(what, -1, hintCell)
         assertEquals(what, 0, shards.count)
         assertTrue(what, settled)
         assertEquals(what, 0f, shake(clockMs, true) + shake(clockMs, false))
@@ -269,5 +272,113 @@ class WordFxTest {
     @Test fun theLightLastsAsLongAtAnyRefreshRate() {
         val ends = listOf(30, 60, 120).map { brightest(WordFxDensity.HYPER).first.tour(it).endedAt }
         assertTrue("$ends", ends.max() - ends.min() <= 34f)
+    }
+
+    /** The [juice] of one bright find: how long its pill springs, and the most light it threw. */
+    private fun feel(density: WordFxDensity, juice: JuiceLevel): Triple<Float, Int, Int> {
+        val (_, game) = brightest(density)
+        val fx = WordFxController(feedback)
+        fx.capture(game)
+        assertEquals(WordSwipe.FOUND, game.find(game.open().first()))
+        fx.play(density, game.events, juiciness = juice)
+        var pill = 0f
+        var scraps = 0
+        val shards = fx.tour(120) {
+            pill = maxOf(pill, fx.pillMs)
+            scraps = maxOf(scraps, (0 until fx.shards.count).count { !fx.shards.twinkle[it] })
+        }.shards
+        fx.assertAtRest()
+        return Triple(pill, shards, scraps)
+    }
+
+    @Test fun eachJuiceSpringsLongerAndThrowsMore() {
+        for (density in listOf(WordFxDensity.RICH, WordFxDensity.HYPER)) {
+            val (calm, lively, juicy) = JuiceLevel.entries.map { feel(density, it) }
+            println("WORD-JUICE $density $calm $lively $juicy")
+            assertTrue("$density", calm.first < lively.first && lively.first < juicy.first)
+            assertTrue("$density", calm.second < lively.second && lively.second < juicy.second)
+            assertEquals("no paper for CALM", 0, calm.third)
+            assertTrue("$density", lively.third in 1..8 && juicy.third > lively.third * 2)
+            assertTrue("never in the way of the next word", juicy.first < 700f)
+        }
+        assertEquals("a subtle board throws no paper at any juice", 0, JuiceLevel.entries.sumOf { feel(WordFxDensity.SUBTLE, it).third })
+        for (juice in JuiceLevel.entries) assertEquals("$juice", Triple(0f, 0, 0), feel(WordFxDensity.OFF, juice))
+    }
+
+    @Test fun springsSwingAsOftenAsTheirJuiceSays() {
+        val (calm, lively, juicy) = WordFxController.juices
+        for (j in WordFxController.juices) assertEquals("still at both ends", 0f, j.swing(0f) + j.swing(1f))
+        assertEquals("CALM is a highlight and nothing else", 0f, calm.pop + calm.hop + calm.snap + calm.halo)
+        val pops = listOf(lively, juicy).map { j -> 1 + j.pop * (0..100).maxOf { j.swing(it / 100f) } }
+        assertTrue("$pops", pops[0] in 1.08f..1.14f && pops[1] in 1.18f..1.28f)
+        assertTrue("LIVELY goes out once", (1..99).all { lively.swing(it / 100f) > 0f })
+        assertTrue("JUICY comes back past the middle", (1..99).any { juicy.swing(it / 100f) < -.1f })
+    }
+
+    @Test fun aNewBestIsCheeredOnceWhenThePillShuts() {
+        for (density in WordFxDensity.entries) for (last in listOf(false, true)) {
+            val what = "$density, last $last"
+            val game = WordEngine(wordInfo(WordMode.CLASSIC, WordCategory.NATURE, 8))
+            if (last) while (game.open().size > 1) game.find(game.open().first())
+            val fx = WordFxController(feedback)
+            fx.capture(game)
+            assertEquals(WordSwipe.FOUND, game.find(game.open().first()))
+            assertEquals(what, last, game.isOver)
+            feedback.sounds.clear()
+            var at = -1f
+            fx.play(density, game.events, record = 4_321)
+            if (density == WordFxDensity.OFF) assertEquals("$what: at once", 1, feedback.sounds.count { it == Sfx.NEW_BEST })
+            fx.tour {
+                if (at < 0f && Sfx.NEW_BEST in feedback.sounds) at = fx.clockMs
+                fx.cheer?.let { assertEquals("NEW BEST!" to "4,321", it.title to it.detail) }
+            }
+            assertEquals(what, 1, feedback.sounds.count { it == Sfx.NEW_BEST })
+            if (density != WordFxDensity.OFF) assertTrue("$what: $at", at >= WordFxController.tiers[density.ordinal].lock)
+            fx.assertAtRest(what)
+        }
+    }
+
+    @Test fun theCheerSurvivesAQuickNextWord() {
+        val game = WordEngine(wordInfo(WordMode.CLASSIC, WordCategory.NATURE, 8))
+        val fx = WordFxController(feedback)
+        feedback.sounds.clear()
+        fun find(record: Long) {
+            fx.capture(game)
+            assertEquals(WordSwipe.FOUND, game.find(game.open().first()))
+            fx.play(WordFxDensity.RICH, game.events, record = record)
+        }
+        find(700)
+        // The next word comes before the pill has even shut, and the one after that under the banner.
+        assertNull(fx.cheer)
+        find(0)
+        assertEquals(0, feedback.sounds.count { it == Sfx.NEW_BEST })
+        var third = false
+        playOut(each = {
+            if (!third && fx.cheer != null) {
+                third = true
+                find(0)
+                assertEquals("NEW BEST!", fx.cheer!!.title)
+                assertTrue(fx.durationMs >= fx.cheer!!.let { it.atMs + it.lifeMs })
+            }
+        }) { fx.run() }
+        assertTrue(third)
+        playOut { fx.run() }
+        fx.assertAtRest()
+        assertEquals(1, feedback.sounds.count { it == Sfx.NEW_BEST })
+    }
+
+    @Test fun aHintIsOneShortGlintAndThenNothing() {
+        val grid = WordEngine(wordInfo(WordMode.CLASSIC, WordCategory.NATURE, 8)).puzzle.grid
+        for (density in WordFxDensity.entries) for (juice in JuiceLevel.entries) {
+            val fx = WordFxController(feedback)
+            feedback.sounds.clear()
+            fx.hint(density, grid, 34, juice)
+            assertTrue("the letters stay where they are", fx.settled)
+            assertEquals(-1f, fx.pillMs)
+            val frames = playOut { fx.run() }
+            assertTrue("$density $juice: $frames frames", frames in 57..60)
+            assertEquals("it is a picture, not a noise", emptyList<Sfx>(), feedback.sounds)
+            fx.assertAtRest("$density $juice")
+        }
     }
 }

@@ -19,6 +19,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -68,9 +69,18 @@ fun Playfield(session: GameSession, settings: AppSettings, modifier: Modifier = 
         val floor = rememberBoardFloor()
         val lifted = settings.thumbLift.dp * density
         val layer = Modifier.fillMaxSize().graphicsLayer()
+        // The board and all that happens on it take the knock of a clear together. The tray holds still.
+        val knocked = Modifier.fillMaxSize().graphicsLayer {
+            val size = 1f + session.fx.knock(session.fx.clockMs)
+            scaleX = size
+            scaleY = size
+            transformOrigin = TransformOrigin((geometry.wellLeft + geometry.well / 2) / this.size.width,
+                (geometry.wellTop + geometry.well / 2) / this.size.height)
+        }
         // Read at event time: a layout change mid-drag must not restart the gesture and drop the piece.
         val currentGeometry by rememberUpdatedState(geometry)
         val currentLift by rememberUpdatedState(lifted)
+        val juice by rememberUpdatedState(BlockJuice.of(settings.juice, settings.fxIntensity))
 
         // An interrupted drag is a cancelled drag: tab switch, pause, or a run change. Clearing on the
         // way out is synchronous, so it can never catch a drag that began after the change.
@@ -79,22 +89,31 @@ fun Playfield(session: GameSession, settings: AppSettings, modifier: Modifier = 
         LaunchedEffect(session.fx, trigger) { session.fx.run(trigger) }
 
         Box(Modifier.fillMaxSize().playfieldInput(session, drag, { currentGeometry }, { currentLift }, 6 * density) { from, to ->
-            // One-shot: pick up in 120 ms, glide home in 170.
+            // One-shot: pick up in 120 ms, glide home in 170. The spring in the piece rides on top of either.
             scope.launch {
-                animate(from, to, animationSpec = if (to > from) tween(120, easing = LinearOutSlowInEasing)
-                    else tween((170 * from).toInt().coerceAtLeast(1), easing = FastOutSlowInEasing)) { value, _ -> drag.lift = value }
-                if (to == 0f) drag.clear()
+                if (to > from) {
+                    juice.pickup?.let { launch { drag.spring(it) } }
+                    animate(from, to, animationSpec = tween(120, easing = LinearOutSlowInEasing)) { value, _ -> drag.lift = value }
+                } else {
+                    val swung = drag.flex
+                    animate(from, to, animationSpec = tween((170 * from).toInt().coerceAtLeast(1), easing = FastOutSlowInEasing)) { value, _ ->
+                        drag.lift = value
+                        drag.flex = if (from > 0f) swung * value / from else 0f
+                    }
+                    juice.putDown?.let { drag.spring(it) }
+                    drag.clear()
+                }
             }
         }) {
-            Canvas(layer) {
+            Canvas(knocked) {
                 session.revision
-                session.engine?.let { board(it.board, art, floor, geometry, density) }
+                session.engine?.let { board(it.board, art, floor, geometry, density, session.fx.seating) }
             }
             Canvas(layer) {
                 session.revision
                 session.engine?.let { tray(it, session, drag.slot, art, geometry, density, strokes) }
             }
-            Canvas(layer) {
+            Canvas(knocked) {
                 session.revision
                 val game = session.engine ?: return@Canvas
                 if (session.targeting == Targeting.PURGE) purgeAim(session, palette, geometry, density, strokes)
@@ -104,7 +123,7 @@ fun Playfield(session: GameSession, settings: AppSettings, modifier: Modifier = 
                     ghost(game.board, piece, anchor, settings.ghostPreview, palette, geometry, density, strokes)
                 }
             }
-            Canvas(layer) {
+            Canvas(knocked) {
                 session.fx.trigger
                 val now = session.fx.clockMs
                 if (now >= 0f) drawFx(session.fx, now, art, inks, geometry)
@@ -205,18 +224,20 @@ internal class FieldStrokes(density: Float) {
     val purge = Stroke(2.5f * density)
 }
 
-internal fun DrawScope.board(board: BoardView, art: BlockArt, floor: BoardFloor, g: PlayfieldGeometry, density: Float) {
+/** Filled cells in [open] are drawn empty, because something else is showing what lies there. */
+internal fun DrawScope.board(board: BoardView, art: BlockArt, floor: BoardFloor, g: PlayfieldGeometry, density: Float, open: ULong = 0uL) {
     with(floor) {
         well(g.wellLeft, g.wellTop, g.well, 13 * density)
         lines(g.boardLeft, g.boardTop, 8, g.cell)
     }
-    tiles(board, art, floor, g.boardLeft, g.boardTop)
+    tiles(board, art, floor, g.boardLeft, g.boardTop, open)
 }
 
 /** Every cell of [board], filled or not. */
-internal fun DrawScope.tiles(board: BoardView, art: BlockArt, floor: BoardFloor, left: Float, top: Float) {
+internal fun DrawScope.tiles(board: BoardView, art: BlockArt, floor: BoardFloor, left: Float, top: Float, open: ULong = 0uL) {
+    val shown = board.mask.bits and open.inv()
     for (i in 0..63) {
-        if ((board.mask.bits shr i) and 1uL == 0uL) with(floor) { slot(left, top, i % 8, i / 8, art.cell) }
+        if ((shown shr i) and 1uL == 0uL) with(floor) { slot(left, top, i % 8, i / 8, art.cell) }
         else with(art) {
             drawTile(left + i % 8 * cell, top + i / 8 * cell, board.colorId(i).toInt(), board.special(i), board.armorHp(i).toInt())
         }
@@ -314,7 +335,7 @@ internal fun DrawScope.floating(drag: DragController, piece: TrayPiece, lifted: 
     g: PlayfieldGeometry, density: Float) {
     val t = drag.lift
     val rest = g.trayCell(piece.def) / art.cell
-    val scale = rest + (1 - rest) * t
+    val scale = (rest + (1 - rest) * t) * (1 + drag.flex)
     val w = piece.def.width * art.cell
     val h = piece.def.height * art.cell
     val homeX = g.slotCenterX(drag.slot)

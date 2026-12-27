@@ -58,6 +58,7 @@ class CrystalArt(val palette: Palette, val cell: Float, val style: CrystalStyle 
     private val mid = cell / 2
     // Not "center": inside a DrawScope that name means the middle of the whole canvas.
     private val pivot = Offset(mid, mid)
+    private val foot = Offset(mid, mid + b / 2)
     internal fun at(v: Float) = mid + b * v
     private fun spot(x: Float, y: Float) = Offset(at(x), at(y))
 
@@ -355,14 +356,21 @@ class CrystalArt(val palette: Palette, val cell: Float, val style: CrystalStyle 
         close()
     }
 
-    /** Draws at [x], [y] scaled about the cell's own centre. [color] is a CrystalColor ordinal. */
+    /**
+     * Draws at [x], [y] scaled about the cell's own centre. [color] is a CrystalColor ordinal. [squash]
+     * flattens the gem against the floor of its cell, or with [across] against its side, and keeps its
+     * bulk. Below zero it stretches. A [gleam] from 0 to 1 is a glint on its way across the stone.
+     */
     fun DrawScope.drawGem(x: Float, y: Float, color: Int, special: CrystalSpecial = CrystalSpecial.NONE,
-        scale: Float = 1f, alpha: Float = 1f) {
-        // Pixel art may only ever stand on whole pixels, even while it falls.
-        val snap = style == CrystalStyle.PIXEL_GEM && scale == 1f && dot >= 3f
+        scale: Float = 1f, alpha: Float = 1f, squash: Float = 0f, across: Boolean = false, gleam: Float = -1f) {
+        // Pixel art may only ever stand on whole pixels, even while it falls. Only a jolt bends that.
+        val snap = style == CrystalStyle.PIXEL_GEM && scale == 1f && squash == 0f && dot >= 3f
         withTransform({
             if (snap) translate(round(x), round(y)) else translate(x, y)
             if (scale != 1f) scale(scale, scale, pivot)
+            if (squash != 0f) {
+                if (across) scale(1 - squash, 1 + .7f * squash, pivot) else scale(1 + .7f * squash, 1 - squash, foot)
+            }
         }) {
             if (special == CrystalSpecial.PRISM) prism(color, alpha) else {
                 stone(color, alpha)
@@ -373,6 +381,19 @@ class CrystalArt(val palette: Palette, val cell: Float, val style: CrystalStyle 
                     else -> Unit
                 }
             }
+            if (gleam > 0f && gleam < 1f) gleam(if (special == CrystalSpecial.PRISM) orb else stones[color].value[0].path, gleam, alpha)
+        }
+    }
+
+    /** One broad ray and its echo cross the stone from the left, and never leave its outline. */
+    private fun DrawScope.gleam(outline: Path, t: Float, alpha: Float) {
+        val x = at(-.95f + 1.9f * t)
+        withTransform({
+            clipPath(outline)
+            rotate(24f, pivot)
+        }) {
+            drawRect(palette.specular, Offset(x - b * .15f, -cell), Size(b * .26f, cell * 3), alpha * .62f)
+            drawRect(palette.specular, Offset(x + b * .17f, -cell), Size(b * .07f, cell * 3), alpha * .5f)
         }
     }
 

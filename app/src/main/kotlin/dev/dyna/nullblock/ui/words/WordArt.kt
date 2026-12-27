@@ -95,6 +95,9 @@ internal class WordArt(val palette: Palette, val cell: Float, density: Float, st
         }
         palette.legible(palette.nova, if (palette.isLight) grounds.minBy { it.luminance() } else grounds.maxBy { it.luminance() })
     }
+    /** What a hint is drawn with. It has to be seen on the bare page of every theme, pale ones included. */
+    val pointer = palette.legible(palette.accent, page)
+    val pointed = palette.on(pointer)
     val edge = Stroke(maxOf(1.5f * density, cell * .045f))
     val hair = Stroke(maxOf(1f * density, cell * .03f))
     val glow = Stroke(cell * .16f)

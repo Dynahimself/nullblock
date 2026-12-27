@@ -1,5 +1,8 @@
 package dev.dyna.nullblock.ui.crystal
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -7,6 +10,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -14,12 +19,15 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
 import dev.dyna.nullblock.crystal.*
 import dev.dyna.nullblock.data.AppSettings
+import dev.dyna.nullblock.data.JuiceLevel
 import dev.dyna.nullblock.data.LiveHudMode
 import dev.dyna.nullblock.ui.*
 import dev.dyna.nullblock.ui.components.*
@@ -37,7 +45,7 @@ fun CrystalScreen(session: CrystalSession, settings: AppSettings, onGame: (Activ
     val hud = session.hud
     val mode = engine.info.mode
     val over = session.report != null
-    val beating = session.report?.newBest == true || hud.score > 0 && hud.score == session.best && hud.moves > 0
+    val beating = session.report?.newBest == true || hud.moves > 0 && hud.score > session.priorBest
     Column(modifier.fillMaxSize().padding(horizontal = 14.dp).padding(top = 4.dp)) {
         GameHeader(ActiveGame.CRYSTAL, onGame, onSeedSheet, onNewRun)
         Segmented(CrystalMode.entries, mode, session::switchMode, Modifier.fillMaxWidth().padding(top = 5.dp), height = 34.dp,
@@ -45,7 +53,8 @@ fun CrystalScreen(session: CrystalSession, settings: AppSettings, onGame: (Activ
         Row(Modifier.fillMaxWidth().padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) { RollingScore(hud.score, engine.info.runId) }
             val left = hud.movesLeft
-            if (left != null) MovesBadge(left, mode.moveBudget ?: left, over) else ChainBadge(hud.maxDepth, mode == CrystalMode.ZEN)
+            if (left != null) MovesBadge(left, mode.moveBudget ?: left, over, engine.info.runId, settings.juice)
+            else ChainBadge(hud.maxDepth, mode == CrystalMode.ZEN, engine.info.runId, settings.juice)
         }
         BestLine(session.best, beating) {
             if (settings.liveHud == LiveHudMode.MINIMAL)
@@ -76,14 +85,45 @@ fun CrystalScreen(session: CrystalSession, settings: AppSettings, onGame: (Activ
     }
 }
 
-/** The badge is one height in every mode, so switching modes moves nothing below it. */
+/** How far a badge jumps, by [JuiceLevel]. */
+private val leaps = floatArrayOf(0f, .1f, .18f)
+
+/**
+ * One damped bounce each time [beat] climbs within a [run]: at most half a second of frames, then none.
+ * A run that is opened, resumed or replaced never bounces, because its first beat is only where it stands.
+ */
 @Composable
-internal fun StatusBadge(name: String, value: String, tint: Color, live: Boolean, description: String,
-    meter: @Composable () -> Unit) {
+private fun rememberLeap(run: String, beat: Int, juice: JuiceLevel): Animatable<Float, AnimationVector1D> {
+    val leap = remember(run) { Animatable(0f) }
+    val seen = remember(run) { intArrayOf(beat) }
+    LaunchedEffect(run, beat) {
+        val climbed = beat > seen[0]
+        seen[0] = beat
+        // The speed is chosen so that the first swing peaks at 1.
+        if (climbed && juice != JuiceLevel.CALM) leap.animateTo(0f, spring(.4f, 600f), initialVelocity = 40f)
+        else leap.snapTo(0f)
+    }
+    return leap
+}
+
+/**
+ * The badge is one height in every mode, so switching modes moves nothing below it. Each time [beat]
+ * climbs it jumps in place, as far as [juice] allows.
+ */
+@Composable
+internal fun StatusBadge(name: String, value: String, tint: Color, live: Boolean, description: String, run: String, beat: Int,
+    juice: JuiceLevel, meter: @Composable () -> Unit) {
     val p = LocalPalette.current
+    val leap = rememberLeap(run, beat, juice)
     val ground = if (live) p.wash(tint, .2f) else p.card
     Row(
-        Modifier.height(44.dp).background(ground, RoundedCornerShape(13.dp))
+        Modifier.graphicsLayer {
+            val scale = 1 + leaps[juice.ordinal] * leap.value
+            scaleX = scale
+            scaleY = scale
+            // It hangs at the right edge of the screen, so most of the growth goes left.
+            transformOrigin = TransformOrigin(.8f, .5f)
+        }.height(44.dp).background(ground, RoundedCornerShape(13.dp))
             .border(1.dp, if (live) tint.copy(alpha = .65f) else p.hairline, RoundedCornerShape(13.dp))
             .padding(horizontal = 12.dp).clearAndSetSemantics { contentDescription = description },
         Arrangement.spacedBy(10.dp), Alignment.CenterVertically
@@ -97,10 +137,12 @@ internal fun StatusBadge(name: String, value: String, tint: Color, live: Boolean
 }
 
 @Composable
-private fun MovesBadge(left: Int, budget: Int, over: Boolean) {
+private fun MovesBadge(left: Int, budget: Int, over: Boolean, run: String, juice: JuiceLevel) {
     val p = LocalPalette.current
     val tint = if (left <= 4) p.danger else if (left <= 8) p.warning else p.accent
-    StatusBadge("Moves left", "$left", tint, left <= 8 && !over, if (left == 1) "1 move left" else "$left moves left") {
+    // Once at the warning, then with every one of the last four.
+    val beat = if (over || left > 8) 0 else if (left > 4) 1 else 6 - left
+    StatusBadge("Moves left", "$left", tint, left <= 8 && !over, if (left == 1) "1 move left" else "$left moves left", run, beat, juice) {
         Canvas(Modifier.size(width = 52.dp, height = 6.dp)) {
             val round = CornerRadius(size.height / 2)
             drawRoundRect(p.raised, cornerRadius = round)
@@ -112,10 +154,10 @@ private fun MovesBadge(left: Int, budget: Int, over: Boolean) {
 
 /** Without a move budget, the deepest chain is what there is to chase. */
 @Composable
-private fun ChainBadge(peak: Int, endless: Boolean) {
+private fun ChainBadge(peak: Int, endless: Boolean, run: String, juice: JuiceLevel) {
     val p = LocalPalette.current
     StatusBadge(if (endless) "Endless · peak" else "Peak chain", if (peak == 0) "–" else "$peak×", p.accent, peak > 1,
-        (if (endless) "Endless run. " else "") + "Peak chain $peak") {
+        (if (endless) "Endless run. " else "") + "Peak chain $peak", run, maxOf(1, peak), juice) {
         Canvas(Modifier.size(width = 52.dp, height = 6.dp)) {
             val gap = 2.dp.toPx()
             val w = (size.width - 5 * gap) / 6

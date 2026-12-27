@@ -78,6 +78,12 @@ class GameSession(
         private set
     var best by mutableLongStateOf(0L)
         private set
+    /** The best score in this mode when the run began, and all it has to beat. Zero if there was none. */
+    var priorBest by mutableLongStateOf(0L)
+        private set
+    /** A run passes the prior best once. One that was resumed beyond it has had its moment already. */
+    internal var bestCelebrated = false
+        private set
     /** Terminal summary. [resultsHidden] lets the player study the final board. */
     var report by mutableStateOf<RunReport?>(null)
         private set
@@ -90,7 +96,6 @@ class GameSession(
         private set
     private var dragStart = 0L
     private var pace = RunPace(0, 0, 0)
-    private var bestBefore = 0L
     private val metrics = BoardMetrics()
 
     val mode get() = engine?.info?.mode ?: memory.mode
@@ -197,8 +202,9 @@ class GameSession(
     private fun begin(info: RunInfo) = GameEngine(info).also { watch(telemetry.checkpoint(it)) }
 
     private suspend fun adopt(game: GameEngine, history: RunPace) {
-        bestBefore = attempt("Best score is unavailable.") { telemetry.bestScore(game.info.mode) } ?: 0L
-        best = maxOf(bestBefore, game.score)
+        priorBest = attempt("Best score is unavailable.") { telemetry.bestScore(game.info.mode) } ?: 0L
+        best = maxOf(priorBest, game.score)
+        bestCelebrated = game.score > priorBest
         fx.cancel()
         engine = game
         pace = history
@@ -249,8 +255,15 @@ class GameSession(
         val refilled = game.piece(slot) != null
         fx.play(settings.value.fxIntensity, before and game.board.mask.bits.inv(), move.lines, game.events,
             move.perfect, game.comboStreak, move.points, if (refilled) 7 else 0, game.death != null,
-            move.reliefLines, move.reliefCells)
+            move.reliefLines, move.reliefCells, settings.value.juice, passesBest(game))
         refresh()
+        return true
+    }
+
+    /** True for the one move of a run that takes it past a best worth beating. A first run has nothing to beat. */
+    private fun passesBest(game: GameEngine): Boolean {
+        if (bestCelebrated || priorBest <= 0L || game.score <= priorBest) return false
+        bestCelebrated = true
         return true
     }
 
@@ -340,7 +353,8 @@ class GameSession(
         if (refreshed.countOneBits() > 1) thinkAnchor = clock()
         val perfect = before != 0uL && game.board.mask.bits == 0uL
         fx.play(settings.value.fxIntensity, before and game.board.mask.bits.inv(), Lines(0), game.events, perfect,
-            game.comboStreak, game.score - earned, refreshed, game.death != null)
+            game.comboStreak, game.score - earned, refreshed, game.death != null, juiceLevel = settings.value.juice,
+            newBest = passesBest(game))
         refresh()
     }
 
@@ -355,7 +369,7 @@ class GameSession(
         val death = game.death
         if (death != null && report == null) {
             val totals = game.snapshot().totals
-            report = RunReport(game.info, game.score, bestBefore, game.score > bestBefore, game.moves, totals.lines,
+            report = RunReport(game.info, game.score, priorBest, game.score > priorBest, game.moves, totals.lines,
                 totals.maxStreak, pace.avgThinkMs, pace.missedClears, game.activePlayMs, death.reason, game.zenReliefs,
                 death.blocked.firstOrNull().takeIf { death.reason == DeathReason.NO_SPACE })
         }

@@ -1,10 +1,16 @@
 package dev.dyna.nullblock.ui
 
 import androidx.compose.runtime.BroadcastFrameClock
+import dev.dyna.nullblock.audio.Haptic
 import dev.dyna.nullblock.audio.Sfx
 import dev.dyna.nullblock.crystal.*
 import dev.dyna.nullblock.data.CrystalFxDensity
+import dev.dyna.nullblock.data.JuiceLevel
 import dev.dyna.nullblock.ui.crystal.CrystalFxController
+import dev.dyna.nullblock.ui.crystal.hintGlow
+import dev.dyna.nullblock.ui.crystal.swapped
+import dev.dyna.nullblock.ui.game.CalloutTone
+import kotlin.math.abs
 import kotlin.random.Random
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -13,6 +19,33 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.junit.Assert.*
 import org.junit.Test
+
+/** Sends frames until [run] lets go of them, and returns how many it took. For playbacks without a screen. */
+internal fun playOut(hz: Int = 60, each: () -> Unit = {}, run: suspend () -> Unit): Int = runBlocking {
+    val clock = BroadcastFrameClock()
+    val job: Job = launch(clock, start = CoroutineStart.UNDISPATCHED) { run() }
+    var frames = 0
+    while (job.isActive) {
+        check(frames++ < 2400) { "Still going" }
+        clock.sendFrame(1_000_000_000L + frames * 1_000_000_000L / hz)
+        yield()
+        each()
+    }
+    check(!clock.hasAwaiters) { "Someone is still waiting for a frame" }
+    frames
+}
+
+/** A run on which one swap sets off at least [depth] matches in a row, and that swap. */
+internal fun deepSwap(mode: CrystalMode, depth: Int): Triple<CrystalRunInfo, Int, Int> {
+    for (seed in 1L..4000L) {
+        val info = crystalInfo(mode, seed)
+        for ((a, b) in Reference(CrystalEngine(info).board).swaps().take(6)) {
+            val game = CrystalEngine(info)
+            if (game.swap(a, b) && game.events.maxOf { it.depth } >= depth) return Triple(info, a, b)
+        }
+    }
+    error("No such board")
+}
 
 /** The choreography on its own: does it end where the engine did, when it should, and then stop? */
 class CrystalFxTest {
@@ -56,8 +89,11 @@ class CrystalFxTest {
         assertEquals(-1f, clockMs)
         assertEquals(-1f, boardMs)
         assertNull(callout)
+        assertNull(cheer)
         assertEquals(0, shards.count + lights.count)
         assertTrue(settled)
+        assertEquals(1f, zoom(clockMs))
+        for (i in 0..63) assertEquals(0f, squash(i, clockMs))
     }
 
     @Test fun everyPlaybackLandsExactlyOnTheEnginesBoard() {
@@ -251,5 +287,151 @@ class CrystalFxTest {
         val idle = launch(clock, start = CoroutineStart.UNDISPATCHED) { fx.run() }
         assertTrue("nothing left to run", idle.isCompleted)
         assertFalse(clock.hasAwaiters)
+    }
+
+    private class Feel(val settle: Float, val squash: Float, val stretch: Float, val zoom: Float, val shake: Float, val shards: Int, val frames: Int)
+
+    /** The same deep chain, felt at one [juice]. */
+    private fun feel(juice: JuiceLevel, density: CrystalFxDensity = CrystalFxDensity.RICH): Feel {
+        val (info, a, b) = deepSwap(CrystalMode.ZEN, 4)
+        val game = CrystalEngine(info)
+        val fx = CrystalFxController(feedback)
+        fx.capture(game.board)
+        assertTrue(game.swap(a, b))
+        fx.play(density, game.events, false, 0f, juice)
+        val settle = fx.settleMs
+        var squash = 0f
+        var stretch = 0f
+        var zoom = 1f
+        var shake = 0f
+        val tour = fx.tour(120) { now ->
+            for (i in 0..63) {
+                squash = maxOf(squash, fx.squash(i, now))
+                stretch = minOf(stretch, fx.squash(i, now))
+            }
+            zoom = maxOf(zoom, fx.zoom(now))
+            shake = maxOf(shake, abs(fx.shake(now, true)))
+        }
+        fx.assertAtRest()
+        return Feel(settle, squash, stretch, zoom, shake, tour.shards, tour.frames)
+    }
+
+    @Test fun eachJuiceIsMoreRubberyThanTheLast() {
+        val (calm, lively, juicy) = JuiceLevel.entries.map { feel(it) }
+        println("CRYSTAL-JUICE settle ${listOf(calm, lively, juicy).map { it.settle }}, squash ${listOf(calm, lively, juicy).map { it.squash }}, " +
+            "zoom ${listOf(calm, lively, juicy).map { it.zoom }}, shake ${listOf(calm, lively, juicy).map { it.shake }}")
+        assertEquals("CALM gems are stone", 0f, calm.squash - calm.stretch)
+        assertEquals(1f, calm.zoom)
+        assertTrue("a crisp give: ${lively.squash}", lively.squash in .06f..<.15f)
+        assertTrue("a lush one: ${juicy.squash}", juicy.squash in .16f..<.3f)
+        assertTrue(juicy.stretch < lively.stretch && lively.stretch < 0f)
+        assertTrue(calm.settle < lively.settle && lively.settle < juicy.settle)
+        assertTrue("juice is feel, not waiting: ${juicy.settle - calm.settle}", juicy.settle - calm.settle < 700f)
+        assertTrue(calm.zoom < lively.zoom && lively.zoom < juicy.zoom && juicy.zoom < 1.04f)
+        assertTrue(calm.shake < lively.shake && lively.shake < juicy.shake)
+        assertTrue(calm.shards < lively.shards && lively.shards <= juicy.shards)
+    }
+
+    /** People who switched the light off get none of the rubber either. */
+    @Test fun offStaysStiffAndSilentOfLightAtEveryJuice() {
+        for (juice in JuiceLevel.entries) with(feel(juice, CrystalFxDensity.OFF)) {
+            assertEquals("$juice", 0f, squash - stretch)
+            assertEquals("$juice", 1f, zoom)
+            assertEquals("$juice", 0, shards)
+        }
+        assertEquals(1, JuiceLevel.entries.map { feel(it, CrystalFxDensity.OFF).settle }.distinct().size)
+    }
+
+    @Test fun aSwapOvershootsWithJuiceAndEndsOnItsCell() {
+        val reach = CrystalFxController.juices.map { j -> (0..200).maxOf { swapped(it / 200f, j.spring, false) } }
+        assertEquals("CALM never passes its cell", 1f, reach[0])
+        assertTrue("$reach", reach[1] in 1.05f..1.12f && reach[2] in 1.13f..1.25f)
+        for (j in CrystalFxController.juices) for (tapped in listOf(true, false)) {
+            assertEquals(0f, swapped(0f, j.spring, tapped), 1e-4f)
+            assertEquals(1f, swapped(1f, j.spring, tapped), 1e-4f)
+            // Nobody pulled a tapped pair, so it draws back first. A swiped one is already on its way.
+            assertEquals(tapped && j.spring > 0f, (0..100).minOf { swapped(it / 100f, j.spring, tapped) } < -.01f)
+        }
+    }
+
+    @Test fun aNewBestIsCheeredOnceWhenTheBoardHasLanded() {
+        val (info, a, b) = deepSwap(CrystalMode.ZEN, 3)
+        for (density in CrystalFxDensity.entries) {
+            val game = CrystalEngine(info)
+            val fx = CrystalFxController(feedback)
+            fx.capture(game.board)
+            assertTrue(game.swap(a, b))
+            feedback.sounds.clear()
+            feedback.haptics.clear()
+            // The last move of the run: triumph takes the place of the dirge.
+            fx.play(density, game.events, true, record = 12_345)
+            var early = false
+            var gold = 0
+            fx.tour {
+                if (!fx.settled && Sfx.NEW_BEST in feedback.sounds) early = true
+                fx.cheer?.let { cheer ->
+                    assertEquals("NEW BEST!" to "12,345", cheer.title to cheer.detail)
+                    assertEquals(CalloutTone.GOLD, cheer.tone)
+                }
+                gold = maxOf(gold, (0 until fx.shards.count).count { fx.shards.color[it] < 0 })
+            }
+            assertFalse("$density: not over a cascade", early)
+            assertEquals("$density", 1, feedback.sounds.count { it == Sfx.NEW_BEST })
+            assertFalse("$density", Sfx.GAME_OVER in feedback.sounds)
+            assertTrue("$density", Haptic.COMBO in feedback.haptics)
+            assertEquals("$density: $gold", density != CrystalFxDensity.OFF, gold >= 14)
+            fx.assertAtRest()
+        }
+    }
+
+    /** The best moment of a run must not be cut short by a player in full flight. */
+    @Test fun theCheerSurvivesAQuickNextSwap() {
+        val (info, a, b) = deepSwap(CrystalMode.ZEN, 2)
+        val game = CrystalEngine(info)
+        val fx = CrystalFxController(feedback)
+        fx.capture(game.board)
+        assertTrue(game.swap(a, b))
+        fx.play(CrystalFxDensity.RICH, game.events, false, record = 900)
+        feedback.sounds.clear()
+        var left = -1f
+        var next = false
+        playOut(each = {
+            if (!next && fx.settled) {
+                next = true
+                fx.capture(game.board)
+                val (c, d) = Reference(game.board).swaps().first()
+                assertTrue(game.swap(c, d))
+                fx.play(CrystalFxDensity.RICH, game.events, false)
+                left = fx.cheer!!.let { it.atMs + it.lifeMs }
+                assertTrue("the shower keeps falling", (0 until fx.shards.count).any { fx.shards.color[it] < 0 })
+                assertTrue(fx.durationMs >= left)
+            }
+        }) { fx.run() }
+        assertTrue("$left", next && left in 1000f..1250f)
+        playOut { fx.run() }
+        fx.assertAtRest()
+        assertEquals(1, feedback.sounds.count { it == Sfx.NEW_BEST })
+    }
+
+    @Test fun aHintIsOneShortGlintAndThenNothing() {
+        val game = CrystalEngine(crystalInfo(CrystalMode.CLASSIC, 5))
+        for (density in CrystalFxDensity.entries) for (juice in JuiceLevel.entries) {
+            val fx = CrystalFxController(feedback)
+            feedback.sounds.clear()
+            fx.capture(game.board)
+            fx.hint(density, 20, 21, juice)
+            assertTrue("a finger may act through it", fx.settled)
+            assertFalse(fx.moving)
+            val frames = playOut {
+                fx.run()
+                fx.run()
+            }
+            assertTrue("$density $juice: $frames frames", frames in 57..60)
+            assertEquals(-1 to -1, fx.hintFrom to fx.hintTo)
+            assertEquals("it is a picture, not a noise", emptyList<Sfx>(), feedback.sounds)
+            fx.assertAtRest()
+        }
+        assertEquals("gone at both ends", 0f, hintGlow(0f) + hintGlow(1f))
+        assertTrue("clear in the middle", (20..70).all { hintGlow(it / 100f) > .7f })
     }
 }

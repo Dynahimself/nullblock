@@ -1,14 +1,45 @@
 package dev.dyna.nullblock.ui
 
 import android.view.MotionEvent
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.DrawStyle
+import com.sun.management.ThreadMXBean
 import dev.dyna.nullblock.AppGraph
 import dev.dyna.nullblock.audio.Sfx
 import dev.dyna.nullblock.crystal.*
+import dev.dyna.nullblock.data.AppSettings
+import dev.dyna.nullblock.data.AppTheme
+import dev.dyna.nullblock.data.BoardSurface
 import dev.dyna.nullblock.data.CrystalFxDensity
+import dev.dyna.nullblock.data.JuiceLevel
+import dev.dyna.nullblock.data.SwapHint
+import dev.dyna.nullblock.data.WordTileStyle
 import dev.dyna.nullblock.engine.GameMode
 import dev.dyna.nullblock.engine.RunInfo
 import dev.dyna.nullblock.ui.crystal.*
 import dev.dyna.nullblock.ui.game.ModeMemory
+import dev.dyna.nullblock.ui.theme.contrast
+import dev.dyna.nullblock.ui.theme.palette
+import dev.dyna.nullblock.ui.words.WordArt
+import java.lang.management.ManagementFactory
+import kotlin.math.abs
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -19,6 +50,92 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.SQLiteMode
 
+/**
+ * Counts draw commands and paints nothing, so what is left to measure is what drawing itself allocates.
+ * [silent] is a canvas without Robolectric's own bookkeeping.
+ */
+internal class DrawMeter(canvas: Canvas = silent(), private val scope: CanvasDrawScope = CanvasDrawScope()) : DrawScope by scope {
+    private var ops = 0
+    private val bean = ManagementFactory.getThreadMXBean() as ThreadMXBean
+
+    init {
+        scope.drawContext.canvas = canvas
+        bean.isThreadAllocatedMemoryEnabled = true
+    }
+
+    /** Letters go straight to the platform's canvas. */
+    class Paper : android.graphics.Canvas() {
+        override fun save() = 1
+        override fun restore() {}
+        override fun translate(dx: Float, dy: Float) {}
+        override fun scale(sx: Float, sy: Float) {}
+        override fun rotate(degrees: Float) {}
+        override fun clipPath(path: android.graphics.Path) = true
+        override fun clipPath(path: android.graphics.Path, op: android.graphics.Region.Op) = true
+        override fun drawText(text: CharArray, index: Int, count: Int, x: Float, y: Float, paint: android.graphics.Paint) {}
+    }
+
+    companion object {
+        private fun silent() = object : Canvas by Canvas(android.graphics.Canvas()) {
+            override fun save() {}
+            override fun restore() {}
+            override fun translate(dx: Float, dy: Float) {}
+            override fun scale(sx: Float, sy: Float) {}
+            override fun rotate(degrees: Float) {}
+            override fun clipRect(left: Float, top: Float, right: Float, bottom: Float, clipOp: ClipOp) {}
+            override fun clipPath(path: Path, clipOp: ClipOp) {}
+        }
+    }
+
+    override fun drawRoundRect(color: Color, topLeft: Offset, size: Size, cornerRadius: CornerRadius, style: DrawStyle, alpha: Float,
+        colorFilter: ColorFilter?, blendMode: BlendMode) {
+        ops++
+    }
+    override fun drawRoundRect(brush: Brush, topLeft: Offset, size: Size, cornerRadius: CornerRadius, alpha: Float, style: DrawStyle,
+        colorFilter: ColorFilter?, blendMode: BlendMode) {
+        ops++
+    }
+    override fun drawRect(color: Color, topLeft: Offset, size: Size, alpha: Float, style: DrawStyle, colorFilter: ColorFilter?,
+        blendMode: BlendMode) {
+        ops++
+    }
+    override fun drawPath(path: Path, color: Color, alpha: Float, style: DrawStyle, colorFilter: ColorFilter?, blendMode: BlendMode) {
+        ops++
+    }
+    override fun drawPath(path: Path, brush: Brush, alpha: Float, style: DrawStyle, colorFilter: ColorFilter?, blendMode: BlendMode) {
+        ops++
+    }
+    override fun drawLine(color: Color, start: Offset, end: Offset, strokeWidth: Float, cap: StrokeCap, pathEffect: PathEffect?,
+        alpha: Float, colorFilter: ColorFilter?, blendMode: BlendMode) {
+        ops++
+    }
+    override fun drawCircle(color: Color, radius: Float, center: Offset, alpha: Float, style: DrawStyle, colorFilter: ColorFilter?,
+        blendMode: BlendMode) {
+        ops++
+    }
+
+    /** Median bytes per frame, once warm. */
+    private fun bytes(frame: DrawScope.(Int) -> Unit): Double {
+        fun sample(): Long {
+            val start = bean.currentThreadAllocatedBytes
+            repeat(256) { frame(it) }
+            return bean.currentThreadAllocatedBytes - start
+        }
+        repeat(6) { sample() }
+        return LongArray(5) { sample() }.sorted()[2] / 256.0
+    }
+
+    /** Fails if [frame] allocates more than the meter does over a few bare rectangles. */
+    fun assertFree(what: String, frame: DrawScope.(Int) -> Unit) {
+        val control = bytes { repeat(8) { drawRect(Color.Unspecified) } }
+        val before = ops
+        val bytes = bytes(frame)
+        println("JUICE-ALLOC $what $bytes bytes/frame against $control, ${(ops - before) / 2816} commands/frame")
+        assertTrue("$what draws something", ops > before)
+        assertTrue("$what allocates $bytes bytes/frame against $control", bytes <= control + 1)
+    }
+}
+
 /** Real touches on the crystal board, and proof that nothing runs once it is still. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -27,10 +144,12 @@ import org.robolectric.annotation.SQLiteMode
 class CrystalPlayfieldTest : GraphTest() {
     private val feedback = RecordingFeedback()
 
-    private fun play(name: String, mode: CrystalMode = CrystalMode.CLASSIC, seed: Long = 21,
+    /** [look] is in place before the screen opens, because a change of theme moves the test phone's bars. */
+    private fun play(name: String, mode: CrystalMode = CrystalMode.CLASSIC, seed: Long = 21, look: (AppSettings) -> AppSettings = { it },
         block: Phone.(AppGraph, CrystalField) -> Unit) {
         CrystalModeMemory(RuntimeEnvironment.getApplication()).mode = mode
         val graph = testGraph(name, feedback)
+        graph.settings.update(look)
         graph.games.game = ActiveGame.CRYSTAL
         graph.setResumed(true)
         graph.start()
@@ -302,5 +421,247 @@ class CrystalPlayfieldTest : GraphTest() {
             idle(50)
             assertTrue(name, s.active)
         }
+    }
+
+    // Juice, the new best and the idle hint
+
+    private fun Phone.swap(f: CrystalField, a: Int, b: Int) {
+        touch(MotionEvent.ACTION_DOWN, f.x(a), f.y(a))
+        touch(MotionEvent.ACTION_MOVE, f.x(a) + (f.x(b) - f.x(a)) * .4f, f.y(a) + (f.y(b) - f.y(a)) * .4f)
+        touch(MotionEvent.ACTION_UP, f.x(a) + (f.x(b) - f.x(a)) * .4f, f.y(a) + (f.y(b) - f.y(a)) * .4f)
+    }
+
+    @Test fun everyJuiceComesToACompleteRest() = play("juice", CrystalMode.ZEN) { graph, f ->
+        val fx = graph.crystalSession.fx
+        for (juice in JuiceLevel.entries) {
+            graph.settings.update { it.copy(juice = juice, crystalFx = CrystalFxDensity.HYPER) }
+            // Chains raise the peak, so its badge jumps along.
+            val (info, a, b) = deepSwap(CrystalMode.ZEN, 4)
+            graph.crystalSession.startRun(info)
+            pumpUntil("the board") { !graph.crystalSession.busy }
+            idle(600)
+            swap(f, a, b)
+            while (!fx.settled) idle(8)
+            idle(16)
+            assertEquals("$juice: only rubber outlasts the fall", juice != JuiceLevel.CALM, fx.boardMs >= 0f)
+            assertFalse("and the finger need not wait for it", fx.moving)
+            settle(graph)
+            assertEquals("$juice", 0, idleFrames(2000))
+        }
+    }
+
+    /** A gem can be picked up while it still wobbles from its landing. It is drawn once, under the finger. */
+    @Test fun aWobblingGemCanBeTaken() = play("wobble", CrystalMode.ZEN) { graph, f ->
+        graph.settings.update { it.copy(juice = JuiceLevel.JUICY) }
+        val fx = graph.crystalSession.fx
+        swaps(graph).first().let { (a, b) -> swap(f, a, b) }
+        while (!fx.settled) idle(8)
+        val (c, d) = swaps(graph).first()
+        swap(f, c, d)
+        assertEquals(2, moves(graph))
+        settle(graph)
+    }
+
+    @Test fun theIdleHintIsOneBurstOfFramesInAnHourOfNone() = play("hint") { graph, f ->
+        val s = graph.crystalSession
+        graph.settings.update { it.copy(swapHint = SwapHint.FAST_8S) }
+        idle(50)
+        assertTrue(s.hintPending)
+        assertEquals("waiting costs nothing", 0, idleFrames(7000))
+        assertTrue(s.hintPending)
+        idle(1100)
+        assertTrue("pointing", s.fx.hintFrom >= 0)
+        val shown = idleFrames(3000)
+        assertTrue("$shown frames", shown in 30..70)
+        assertEquals(-1f, s.fx.boardMs)
+        assertEquals("and never again", 0, idleFrames(60_000))
+        // A finger on the board, however briefly, asks for the next one.
+        tap(f.x(0), f.y(0))
+        tap(f.x(0), f.y(0))
+        idle(8100)
+        assertTrue(s.fx.hintFrom >= 0)
+        val before = recompositions
+        touch(MotionEvent.ACTION_DOWN, f.x(27), f.y(27))
+        assertEquals("gone under the finger", -1 to -1f, s.fx.hintFrom to s.fx.boardMs)
+        assertFalse(s.hintPending)
+        assertTrue("${recompositions - before}", recompositions - before <= 1)
+        assertEquals("a resting finger holds it back", 0, idleFrames(20_000))
+        touch(MotionEvent.ACTION_CANCEL, f.x(27), f.y(27))
+        assertTrue(s.hintPending)
+        // A sheet over the board: no wait, no glint, and a new wait when it closes.
+        click("Seed and fairness")
+        idle(900)
+        assertFalse(s.hintPending)
+        assertEquals(0, idleFrames(20_000))
+        click("Close")
+        idle(300)
+        assertTrue(s.hintPending)
+        idle(8000)
+        assertTrue(s.fx.hintFrom >= 0)
+        click("Seed and fairness")
+        assertEquals("a glint does not play on under a sheet", -1f, s.fx.clockMs)
+    }
+
+    /** Pale themes are where a glint gets lost. The outline has to stand out from the cells and from the frame between them. */
+    @Test fun theHintStandsOutOnEveryTheme() {
+        for (theme in AppTheme.entries) {
+            val p = theme.palette
+            val gems = CrystalInk(p, 120f).pointer
+            println("HINT-CONTRAST $theme cell ${contrast(gems, p.cell)} well ${contrast(gems, p.well)}")
+            assertTrue("$theme on a cell", contrast(gems, p.cell) >= 4.5f)
+            assertTrue("$theme on the frame", contrast(gems, p.well) >= 3f)
+            for (tiles in WordTileStyle.entries) for (surface in BoardSurface.entries) {
+                val art = WordArt(p, 97f, 3f, tiles, surface)
+                assertTrue("$theme: a coin on the page", contrast(art.pointer, art.page) >= 4.5f)
+                assertTrue("$theme: the letter on it", contrast(art.pointed, art.pointer) >= 4.5f)
+            }
+        }
+    }
+
+    /** The last swap of a run beats the best: the cheer is seen before the results take the screen. */
+    @Test fun aRecordOnTheLastMoveIsCheeredBeforeTheResults() = play("encore") { graph, _ ->
+        val s = graph.crystalSession
+        val past = CrystalEngine(CrystalRunInfo(CrystalMode.CLASSIC, seedOf(77)))
+        CrystalBot(1, .0).play(graph, past, 1)
+        past.forfeit()
+        graph.crystalTelemetry.checkpoint(past)
+        // One point below what the bot is about to score, so that only its last swap gets past it.
+        val bot = CrystalBot(3, .8)
+        val rehearsal = CrystalEngine(crystalInfo(CrystalMode.CLASSIC, 21))
+        var before = 0L
+        while (!rehearsal.isOver) {
+            before = rehearsal.score
+            bot.choose(rehearsal.board).let { (a, b) -> assertTrue(rehearsal.swap(a, b)) }
+        }
+        runBlocking {
+            graph.crystalTelemetry.flush()
+            graph.crystalTelemetry.read { execSQL("UPDATE crystal_runs SET final_score=$before WHERE is_completed=1") }
+        }
+        s.startRun(crystalInfo(CrystalMode.CLASSIC, 21))
+        pumpUntil("the run") { !s.busy }
+        assertEquals(before, s.best)
+        val again = CrystalBot(3, .8)
+        // The margin beside the board darkens with the results, and with nothing else.
+        fun margin() = render().getPixel(12, 1000)
+        val bare = margin()
+        while (s.report == null) again.choose(s.engine!!.board).let { (a, b) -> assertTrue(s.swap(a, b, s.timing(0))) }
+        assertTrue(s.report!!.newBest)
+        assertTrue(s.report!!.revealMs >= s.fx.settleMs + 700)
+        while (s.fx.cheer == null) idle(8)
+        assertFalse(Sfx.GAME_OVER in feedback.sounds)
+        idle(600)
+        assertEquals("still the board's moment", bare, margin())
+        idle(1500)
+        assertNotEquals("the results are up", bare, margin())
+        assertTrue(shows("Moves spent"))
+        assertEquals(1, feedback.sounds.count { it == Sfx.NEW_BEST })
+        assertEquals("a finished board is still", 0, idleFrames())
+    }
+
+    /** Hitting an exact tie with the prior best keeps "Best X" until a later move strictly passes it. */
+    @Test fun anExactTieDoesNotShowNewBestUntilPassed() = play("crystal_tie") { graph, _ ->
+        val s = graph.crystalSession
+        s.startRun(crystalInfo(CrystalMode.CLASSIC, 21))
+        pumpUntil("past run") { !s.busy }
+        val first = CrystalBot(3, .8).choose(s.engine!!.board)
+        assertTrue(s.swap(first.first, first.second, s.timing(0)))
+        val tieScore = s.hud.score
+        s.forfeit()
+        pumpUntil("forfeit") { !s.busy }
+        runBlocking { graph.crystalTelemetry.flush() }
+
+        s.startRun(crystalInfo(CrystalMode.CLASSIC, 21))
+        pumpUntil("crystal tie run") { !s.busy }
+        idle(200)
+        assertEquals(tieScore, s.priorBest)
+        feedback.sounds.clear()
+
+        assertTrue(s.swap(first.first, first.second, s.timing(0)))
+        idle(2500)
+        assertEquals(tieScore, s.hud.score)
+        assertFalse("exact tie must not claim New best", shows("New best"))
+        assertTrue(shows("Best "))
+        assertEquals(0, feedback.sounds.count { it == Sfx.NEW_BEST })
+
+        val second = CrystalBot(3, .8).choose(s.engine!!.board)
+        assertTrue(s.swap(second.first, second.second, s.timing(0)))
+        idle(2500)
+        assertTrue(s.hud.score > tieScore)
+        assertTrue("passing priorBest shows New best", shows("New best"))
+        assertEquals(1, feedback.sounds.count { it == Sfx.NEW_BEST })
+    }
+
+    /** Swap, landing, cheer and glint, each drawn all the way through by a warm renderer. */
+    @Test fun juiceDrawsWithoutAllocating() {
+        val g = CrystalGeometry(996f, 1200f, 3f)
+        val art = CrystalArt(AppTheme.SAKURA_CREAM.palette, g.cell)
+        val ink = CrystalInk(art.palette, g.cell)
+        val meter = DrawMeter()
+        val (info, a, b) = deepSwap(CrystalMode.ZEN, 4)
+        val game = CrystalEngine(info)
+        val fx = CrystalFxController(feedback)
+        fx.capture(game.board)
+        assertTrue(game.swap(a, b))
+        fx.play(CrystalFxDensity.HYPER, game.events, false, 0f, JuiceLevel.JUICY, 9_000)
+        meter.assertFree("crystal rubbery swap with its gleam") { drawMotion(fx, 10f + it * .5f, art, ink, g) }
+        val clock = BroadcastFrameClock()
+        val job = CoroutineScope(Dispatchers.Unconfined + clock).launch { fx.run() }
+        var nanos = 0L
+        fun until(what: String, condition: () -> Boolean) {
+            while (!condition()) {
+                clock.sendFrame(nanos)
+                nanos += 8_000_000
+                check(nanos < 8_000_000_000L) { what }
+            }
+        }
+        until("a landing") { (0..63).count { fx.squash(it, fx.clockMs) > .08f } >= 3 && fx.lights.count > 0 }
+        val landing = fx.clockMs
+        meter.assertFree("crystal landing squash") { drawMotion(fx, landing + it * .2f, art, ink, g) }
+        meter.assertFree("crystal chain light, ${fx.shards.count} shards") { drawLight(fx, landing + it * .2f, art, ink, g) }
+        until("the cheer") { fx.cheer != null && fx.clockMs > fx.cheer!!.atMs + 120f }
+        val cheer = fx.clockMs
+        meter.assertFree("crystal new best, ${fx.shards.count} shards") {
+            drawMotion(fx, cheer + it * .2f, art, ink, g)
+            drawLight(fx, cheer + it * .2f, art, ink, g)
+        }
+        job.cancel()
+        fx.cancel()
+        fx.capture(game.board)
+        fx.hint(CrystalFxDensity.RICH, 27, 35, JuiceLevel.JUICY)
+        meter.assertFree("crystal idle hint") { drawMotion(fx, it * 3.7f, art, ink, g) }
+    }
+
+    // Pictures of moments that only exist for a few frames.
+
+    @Test fun captureAJuicyCascadeThatIsANewBest() = play("cascade", CrystalMode.ARCANE,
+        look = { it.copy(theme = AppTheme.SAKURA_CREAM, juice = JuiceLevel.JUICY, crystalFx = CrystalFxDensity.HYPER) }) { graph, f ->
+        val s = graph.crystalSession
+        // Something small to beat, so that this swap is also a new best.
+        val past = CrystalEngine(CrystalRunInfo(CrystalMode.ZEN, seedOf(77)))
+        CrystalBot(1, .0).play(graph, past, 1)
+        past.forfeit()
+        graph.crystalTelemetry.checkpoint(past)
+        val (info, a, b) = deepSwap(CrystalMode.ZEN, 5)
+        s.startRun(info)
+        pumpUntil("the board") { !s.busy && s.mode == CrystalMode.ZEN }
+        idle(600)
+        swap(crystals(), a, b)
+        // The top of the chain: called out in full, while the gems that made the match still wobble from their fall.
+        while (s.fx.callout?.title != "5× CASCADE" || s.fx.clockMs - s.fx.callout!!.atMs < 60f) {
+            assertFalse("missed it", s.fx.settled)
+            idle(8)
+        }
+        assertTrue("caught mid-wobble", (0..63).count { abs(s.fx.squash(it, s.fx.boardMs)) > .03f } >= 3)
+        png("v4_crystal_juicy_cascade")
+        while (s.fx.cheer == null) idle(8)
+        idle(300)
+        png("v4_crystal_new_best")
+    }
+
+    @Test fun captureTheIdleHint() = play("hintshot", look = { it.copy(theme = AppTheme.MATCHA_GARDEN, swapHint = SwapHint.FAST_8S) }) { graph, _ ->
+        val fx = graph.crystalSession.fx
+        while (fx.hintFrom < 0) idle(16)
+        while (fx.boardMs < 200f) idle(8)
+        png("v4_crystal_swap_hint")
     }
 }
