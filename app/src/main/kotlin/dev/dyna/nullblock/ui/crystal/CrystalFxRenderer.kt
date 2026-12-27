@@ -73,12 +73,60 @@ fun DrawScope.drawMotion(fx: CrystalFxController, now: Float, art: CrystalArt, i
         if (fx.flashAt >= 0f && fx.density >= CrystalFxDensity.RICH) flash(fx, now, ink, g)
         if (fx.refusedFrom >= 0) return@withTransform refusal(fx, now, art, cell)
         if (fx.hintFrom >= 0) return@withTransform pointer(fx, now, art, ink, cell)
-        for (i in 0..63) if (fx.goneHue[i] >= 0) departure(fx, now, art, i)
+        // What is thrown clear of the board passes over the gems that stay. Everything else goes from under them.
+        val acted = fx.juice.gather > 0f && fx.density != CrystalFxDensity.OFF
+        for (i in 0..63) if (fx.goneHue[i] >= 0) if (!acted) departure(fx, now, art, i) else if (!thrown(fx, i)) exit(fx, now, art, i)
         val front = fx.swapTo
         val taken = if (now >= fx.settleMs) held else -1
         for (i in 0..63) if (i != front && i != taken) standing(fx, now, art, i)
         if (front >= 0 && front != taken) standing(fx, now, art, front)
+        if (acted) for (i in 0..63) if (fx.goneHue[i] >= 0 && thrown(fx, i)) exit(fx, now, art, i)
     }
+}
+
+private fun thrown(fx: CrystalFxController, i: Int) = (fx.goneHome shr i) and 1uL != 0uL || fx.goneX[i] != 0f || fx.goneY[i] != 0f
+
+/**
+ * The ARCADE way out. A gem shrinks back as its moment comes. Then it streams into the special it forges, or
+ * is thrown clear of a blast, or swells, tips and pops where it stood.
+ */
+private fun DrawScope.exit(fx: CrystalFxController, now: Float, art: CrystalArt, i: Int) {
+    val age = now - fx.goneAt[i]
+    val t = age / fx.goneMs[i]
+    if (t >= 1f) return
+    var x = i % 8 + .5f
+    var y = i / 8 + .5f
+    var turn = 0f
+    val scale: Float
+    var alpha = 1f
+    if (t <= 0f) scale = 1 - .14f * unit(now, fx.goneAt[i] - 60f, 60f)
+    else if ((fx.goneHome shr i) and 1uL != 0uL) {
+        // Back a little, and then in, each on a small curve of its own.
+        val go = t * t * (2.2f * t - 1.2f)
+        val bow = .16f * sin(t * PI.toFloat())
+        x += fx.goneX[i] * go - fx.goneY[i] * bow
+        y += fx.goneY[i] * go + fx.goneX[i] * bow
+        scale = if (t < .3f) .86f + .6f * t else 1.04f - .5f * (t - .3f) / .7f
+        alpha = min(1f, 5 * (1 - t))
+    } else if (fx.goneX[i] != 0f || fx.goneY[i] != 0f) {
+        val go = easeOut(t)
+        x += fx.goneX[i] * go
+        y += fx.goneY[i] * go + .7f * t * t
+        turn = fx.goneTurn[i] * go
+        scale = 1.16f - .7f * t
+        alpha = min(1f, 2.2f * (1 - t))
+    } else {
+        turn = fx.goneTurn[i] * t
+        y -= .16f * sin(t * PI.toFloat())
+        scale = if (t < .45f) .86f + .46f * smooth(t / .45f) else 1.32f * (1 - smooth((t - .45f) / .55f))
+        alpha = min(1f, 3f * (1 - t))
+    }
+    if (scale <= .02f) return
+    val half = art.cell / 2
+    withTransform({
+        translate(x * art.cell, y * art.cell)
+        if (turn != 0f) rotate(turn, Offset.Zero)
+    }) { with(art) { drawGem(-half, -half, fx.goneHue[i].toInt(), specials[fx.goneKind[i].toInt()], scale, alpha) } }
 }
 
 private fun DrawScope.standing(fx: CrystalFxController, now: Float, art: CrystalArt, i: Int) {
@@ -116,6 +164,13 @@ private fun DrawScope.standing(fx: CrystalFxController, now: Float, art: Crystal
             val done = if (!fx.falling || dx != 0f) smooth(t) else if (juice.squash == 0f) fall(t) else t * t
             x = dx * (1 - done)
             y = dy * (1 - done)
+            if (juice.swirl > 0f && !fx.falling) {
+                // A shuffle stirs the board. Nobody goes straight, and everybody shrinks a little to get past the others.
+                val out = sin(t * PI.toFloat())
+                x -= dy * juice.swirl * out
+                y += dx * juice.swirl * out
+                scale -= .24f * out
+            }
         }
     }
     with(art) {

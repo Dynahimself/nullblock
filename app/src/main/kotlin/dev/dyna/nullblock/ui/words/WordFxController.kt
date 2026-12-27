@@ -48,7 +48,16 @@ internal class WordJuice(
     /** A closed pill swells and springs back, and the letters in it hop one after another. */
     val snap: Float, val settle: Float, val hop: Float, val hopMs: Float,
     /** Twinkles and jolts against the tier's, paper scraps per letter, and the thump of a pill that shuts. */
-    val sparks: Float, val confetti: Float, val punch: Float, val thump: Float) {
+    val sparks: Float, val confetti: Float, val punch: Float, val thump: Float,
+    // From here on ARCADE alone. Zero leaves the letter where it stands.
+    /** How high the letters of a found word leap off the page, and how far they tip on the way, in degrees. */
+    val leap: Float = 0f, val tumble: Float = 0f,
+    /** How far the pill that shuts pushes the letters around it. */
+    val ripple: Float = 0f,
+    /** How long one wave takes to make way for the next against the tier's. */
+    val deal: Float = 1f,
+    /** The letters drop in for a run, and take a bow after one. */
+    val curtain: Boolean = false) {
     /** How far out a spring is at [t] of its time: once out for LIVELY, out, back in and out again for JUICY. */
     fun swing(t: Float): Float =
         if (t <= 0f || t >= 1f) 0f else sin(swings * PI.toFloat() * t) * exp(-1.1f * t) * (1 - t) * 1.9f
@@ -93,7 +102,17 @@ class WordFxController(private val feedback: GameFeedback) {
     internal var juice = juices[JuiceLevel.LIVELY.ordinal]
         private set
     /** When the newest pill has stopped springing. */
-    internal val pillLasts get() = tier.lock + max(juice.settle, juice.hopMs)
+    internal val pillLasts get() = max(tier.lock + max(juice.settle, juice.hopMs), if (bowAt >= 0f) bowAt + bowMs else 0f)
+    /** How long a solved wave takes to leave, and the next one to arrive. */
+    internal val fadeMs get() = tier.fade * juice.deal
+    internal val enterMs get() = tier.enter * juice.deal
+    /** When every letter hops once, corner to corner, or -1, and how long that takes. */
+    internal var bowAt = -1f
+        private set
+    internal val bowMs get() = max(BOW_MS, if (finale) tier.finale * .8f else 0f)
+    /** The first letters of a run are on their way down. */
+    internal var opening = false
+        private set
     /** The letter an idle hint points at, or -1. */
     internal var hintCell = -1
         private set
@@ -130,7 +149,7 @@ class WordFxController(private val feedback: GameFeedback) {
         private set
     internal var finale = false
         private set
-    internal val dealtAt get() = clearedAt + tier.fade
+    internal val dealtAt get() = if (opening) 0f else clearedAt + fadeMs
 
     private val cueAt = FloatArray(MAX_CUES)
     private val cueSfx = arrayOfNulls<Sfx>(MAX_CUES)
@@ -185,6 +204,29 @@ class WordFxController(private val feedback: GameFeedback) {
         trigger++
         advance(0f)
         if (durationMs <= 0f) stop() else show(0f)
+    }
+
+    /** A run begins and its letters drop onto the page. A finger does not wait for them: [land] puts them all down. */
+    fun arrive(level: WordFxDensity, juiciness: JuiceLevel) {
+        tune(level, juiciness)
+        if (!juice.curtain) return
+        stop()
+        opening = true
+        landed = false
+        durationMs = enterMs
+        trigger++
+        show(0f)
+    }
+
+    /** The clock or the player ended the run. */
+    fun bow(level: WordFxDensity, juiciness: JuiceLevel) {
+        tune(level, juiciness)
+        if (!juice.curtain) return
+        stop()
+        bowAt = 0f
+        durationMs = bowMs
+        trigger++
+        show(0f)
     }
 
     /** OFF is for people who want none of it, so there nothing springs whatever the juice. */
@@ -248,6 +290,7 @@ class WordFxController(private val feedback: GameFeedback) {
     /** A finger is already down for the next wave, so it is dealt at once. The light plays on. */
     fun land() {
         if (settled) return
+        if (opening) return cancel()
         landed = true
         dealMs = -1f
     }
@@ -264,8 +307,8 @@ class WordFxController(private val feedback: GameFeedback) {
 
     private fun show(now: Float) {
         clockMs = now
-        pillMs = if (found.exists && now < pillLasts) now else -1f
-        dealMs = if (landed || now >= dealtAt + tier.enter) -1f else now
+        pillMs = if ((found.exists || bowAt >= 0f) && now < pillLasts) now else -1f
+        dealMs = if (landed || now >= dealtAt + enterMs) -1f else now
     }
 
     private fun stop() {
@@ -291,6 +334,8 @@ class WordFxController(private val feedback: GameFeedback) {
         calm = false
         clearedAt = -1f
         finale = false
+        bowAt = -1f
+        opening = false
         landed = true
         cues = 0
         called = null
@@ -351,7 +396,7 @@ class WordFxController(private val feedback: GameFeedback) {
         clearedAt = tier.lock + tier.hold
         landed = tier.fade + tier.enter == 0f
         cue(if (landed) 0f else clearedAt * .7f, Sfx.WORD_WAVE, Haptic.COMBO)
-        if (!landed) lasts(dealtAt + tier.enter)
+        if (!landed) lasts(dealtAt + enterMs)
         val hyper = density == WordFxDensity.HYPER
         // A few sparks leave from the head of every pill as the board lets go of them.
         if (hyper) for (i in e.solved.words.indices) sparkle(e.solved.words[i].path.end, solvedSlots[i], clearedAt, 3, 6f)
@@ -365,6 +410,7 @@ class WordFxController(private val feedback: GameFeedback) {
     private fun complete(e: WordFxEvent.AllFound) {
         clearedAt = tier.lock + tier.hold
         finale = true
+        if (juice.curtain) bowAt = clearedAt
         lasts(clearedAt + tier.finale)
         cue(if (tier.finale == 0f) 0f else clearedAt * .7f, Sfx.WORD_ALL_FOUND, Haptic.BLAST)
         val hyper = density == WordFxDensity.HYPER
@@ -477,6 +523,7 @@ class WordFxController(private val feedback: GameFeedback) {
         /** Spark hue of runes and hints. Zero and up are palette slots. */
         internal const val RUNE = ShardPool.GOLD
         private const val CHEER_MS = 1250f
+        private const val BOW_MS = 620f
         /** Twinkles in a new best's shower, by density. */
         private val SHOWER = intArrayOf(0, 14, 34, 54)
 
@@ -487,7 +534,9 @@ class WordFxController(private val feedback: GameFeedback) {
             WordJuice(pop = .12f, popMs = 170f, swings = 1f, trailMs = 180f, halo = 0f, snap = .06f, settle = 190f, hop = .16f, hopMs = 200f,
                 sparks = 1f, confetti = .5f, punch = 1f, thump = 0f),
             WordJuice(pop = .2f, popMs = 300f, swings = 2.6f, trailMs = 300f, halo = .5f, snap = .11f, settle = 320f, hop = .3f, hopMs = 300f,
-                sparks = 1.5f, confetti = 2f, punch = 1.4f, thump = .5f)
+                sparks = 1.5f, confetti = 2f, punch = 1.4f, thump = .5f),
+            WordJuice(pop = .28f, popMs = 330f, swings = 2.6f, trailMs = 360f, halo = .6f, snap = .15f, settle = 400f, hop = .5f, hopMs = 420f,
+                sparks = 1.2f, confetti = 1.5f, punch = 1.6f, thump = .8f, leap = .58f, tumble = 17f, ripple = .2f, deal = 1.6f, curtain = true)
         )
 
         /** Indexed by [WordFxDensity]. */

@@ -1,5 +1,8 @@
 package dev.dyna.nullblock.ui.settings
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -16,6 +19,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -26,13 +30,24 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.dyna.nullblock.data.*
+import dev.dyna.nullblock.engine.SpecialTileType
 import dev.dyna.nullblock.ui.components.BoardFloor
 import dev.dyna.nullblock.ui.crystal.CrystalArt
+import dev.dyna.nullblock.ui.crystal.CrystalFxController
+import dev.dyna.nullblock.ui.crystal.swapped
 import dev.dyna.nullblock.ui.game.BlockArt
+import dev.dyna.nullblock.ui.game.BlockJuice
+import dev.dyna.nullblock.ui.game.TileToss
+import dev.dyna.nullblock.ui.game.backOut
 import dev.dyna.nullblock.ui.theme.LocalPalette
 import dev.dyna.nullblock.ui.theme.Palette
 import dev.dyna.nullblock.ui.theme.Type
 import dev.dyna.nullblock.ui.words.WordArt
+import dev.dyna.nullblock.ui.words.WordFxController
+import kotlin.math.PI
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
 
 /** Everything a skin can draw at one cell size. Previews use the games' own art, so they cannot lie. */
 @Stable
@@ -50,9 +65,12 @@ private class SampleArt(val palette: Palette, s: AppSettings, val cell: Float, d
         with(floor) { slot(left, top, col, row, cell) }
         with(gem) { drawGem(left + col * cell, top + row * cell, hue) }
     }
-    fun DrawScope.letter(left: Float, top: Float, col: Int, row: Int, letter: Char) {
+    fun DrawScope.ground(left: Float, top: Float, col: Int, row: Int) {
         if (word.tiles.style == WordTileStyle.CLEAN_INK) with(floor) { slot(left, top, col, row, cell) }
         else with(word.tiles) { tile(left + col * cell, top + row * cell, row * 5 + col, (row + col) % 2 == 1) }
+    }
+    fun DrawScope.letter(left: Float, top: Float, col: Int, row: Int, letter: Char) {
+        ground(left, top, col, row)
         with(word.letters) { letter(letter, left + (col + .5f) * cell, top + (row + .5f) * cell, word.tiles.ink) }
     }
 }
@@ -66,12 +84,137 @@ private fun rememberSample(palette: Palette, s: AppSettings, cell: Float): Sampl
     }
 }
 
-/** The whole current look at a glance: three blocks, three letters and all six gems on the chosen floor. It never scrolls away. */
+/** The four dials that decide how things move. */
+@Immutable
+private data class Dials(val juice: JuiceLevel, val block: FxIntensity, val crystal: CrystalFxDensity, val words: WordFxDensity)
+
+/**
+ * The motion just chosen, on the samples of the showcase, for the games that it changes: three tiles land and are cleared,
+ * three pairs of gems trade places and trade back, three letters are found. Its numbers are the games' own. It begins
+ * and ends with everything in its place, and its clock runs from 0 to [REEL_MS].
+ */
+@Stable
+private class Reel(from: Dials, to: Dials) {
+    private val blocks = BlockJuice.of(to.juice, to.block).let { new ->
+        // Where the effect level already holds the game back, more juice changes nothing, and nothing pretends it does.
+        if (new !== BlockJuice.of(from.juice, from.block) || from.block != to.block) new else null
+    }
+    private val plain = to.block == FxIntensity.MINIMAL
+    private val gems = if (from.crystal != to.crystal || from.juice != to.juice && to.crystal != CrystalFxDensity.OFF) gemsOf(to) else null
+    private val swapMs = CrystalFxController.tiers[to.crystal.ordinal].swap * gemsOf(to).swap
+    private val words = if (from.words != to.words || from.juice != to.juice && to.words != WordFxDensity.OFF) wordsOf(to) else null
+    private val toss = TileToss().apply { for (i in 0..2) add(i, 0, SpecialTileType.NONE, 0, 1, 0, 0f, THROW) }
+
+    fun DrawScope.play(sample: SampleArt, left: Float, top: Float, now: Float) {
+        // The whole floor first: nothing on it may cover what has left its own cell.
+        with(sample) {
+            for (i in 0..5) with(floor) { slot(left, top, i, 1, cell) }
+            for (i in 0..2) ground(left, top, 3 + i, 0)
+        }
+        for (i in 0..5) gem(sample, i, left, top, now)
+        for (i in 0..2) letter(sample, i, left, top, now)
+        for (i in 0..2) block(sample, i, left, top, now)
+    }
+
+    private fun DrawScope.block(sample: SampleArt, i: Int, left: Float, top: Float, now: Float) {
+        val juice = blocks
+        val cell = sample.cell
+        val x = left + (i + .5f) * cell
+        val y = top + .5f * cell
+        if (juice == null) return tile(sample, i, x, y, 0f, 1f, 1f)
+        val gone = now - CLEAR_AT - if (plain) 0f else i * 70f
+        if (gone <= 0f) return tile(sample, i, x, y, 0f, juice.settle(now), 1f)
+        val flies = juice.toss > 0f
+        val t = gone / if (flies) TileToss.FLIGHT_MS else 200f
+        if (t >= 1f) {
+            val back = ((now - BACK_AT - i * 60f) / 240f).coerceIn(0f, 1f)
+            if (back > 0f) tile(sample, i, x, y, 0f, if (juice.landMs > 0f) backOut(back).coerceAtLeast(.02f) else 1f, min(1f, back * 2))
+        } else if (flies) {
+            tile(sample, i, x + toss.x(i, gone) * cell, y + toss.y(i, gone) * cell, toss.turn(i, gone), 1.2f - .5f * t, min(1f, 3 * (1 - t)))
+        } else {
+            tile(sample, i, x, y, 0f, if (plain) 1f else if (t < .25f) 1 + (.36f + 4 * juice.swell) * t else (1.09f + juice.swell) * (1 - t) / .75f, 1 - t)
+        }
+    }
+
+    private fun DrawScope.tile(sample: SampleArt, i: Int, x: Float, y: Float, turn: Float, scale: Float, alpha: Float) = withTransform({
+        translate(x, y)
+        rotate(turn, Offset.Zero)
+    }) { with(sample.block) { drawTile(-cell / 2, -cell / 2, SHOWN[i], scale = scale, alpha = alpha) } }
+
+    private fun DrawScope.letter(sample: SampleArt, i: Int, left: Float, top: Float, now: Float) {
+        val juice = words
+        val cell = sample.cell
+        val swing = if (juice == null || juice.hopMs <= 0f) 0f else juice.swing((now - FIND_AT - i * 90f) / juice.hopMs)
+        val x = left + (3.5f + i) * cell
+        val y = top + .5f * cell
+        val rise = if (juice == null) 0f else if (juice.leap > 0f) juice.leap * max(0f, swing) else .7f * juice.hop * swing
+        withTransform({
+            translate(x, y - rise * cell)
+            rotate(if (juice == null) 0f else juice.tumble * swing * if (i % 2 == 0) 1f else -1f, Offset.Zero)
+        }) { with(sample.word.letters) { letter(FUN[i], 0f, 0f, sample.word.tiles.ink, scale = 1 + (juice?.hop ?: 0f) * swing) } }
+    }
+
+    private fun DrawScope.gem(sample: SampleArt, i: Int, left: Float, top: Float, now: Float) {
+        val juice = gems
+        val cell = sample.cell
+        var x = 0f
+        var bow = 0f
+        if (juice != null) {
+            val way = if (i % 2 == 0) 1f else -1f
+            val start = i / 2 * 130f
+            val home = now >= RETURN_AT + start
+            val t = ((now - start - if (home) RETURN_AT else SWAP_AT) / swapMs).coerceIn(0f, 1f)
+            val along = swapped(t, juice.spring, true)
+            x = way * if (home) 1 - along else along
+            bow = juice.arc * way * (if (home) -1 else 1) * sin(t * PI.toFloat())
+        }
+        with(sample.gem) { drawGem(left + (i + x) * cell, top + (1 - bow) * cell, i, scale = 1 + .8f * bow) }
+    }
+
+    companion object {
+        const val REEL_MS = 1560
+        private const val THROW = .62f
+        private const val SWAP_AT = 80f
+        private const val CLEAR_AT = 300f
+        private const val FIND_AT = 420f
+        private const val RETURN_AT = 900f
+        private const val BACK_AT = 1180f
+
+        private fun gemsOf(d: Dials) = CrystalFxController.juices[if (d.crystal == CrystalFxDensity.OFF) 0 else d.juice.ordinal]
+        private fun wordsOf(d: Dials) = WordFxController.juices[if (d.words == WordFxDensity.OFF) 0 else d.juice.ordinal]
+    }
+}
+
+/** The one reel of a settings screen. At rest it holds nothing, so the showcase draws no frame it does not need. */
+@Stable
+private class Demo(var shown: Dials) {
+    var reel by mutableStateOf<Reel?>(null)
+    val clock = Animatable(0f)
+}
+
+/**
+ * The whole current look at a glance: three blocks, three letters and all six gems on the chosen floor. It never scrolls
+ * away, so a new choice of motion is played on it, once.
+ */
 @Composable
 internal fun Showcase(s: AppSettings, modifier: Modifier = Modifier) {
     val p = LocalPalette.current
     val side = 30.dp
     val sample = rememberSample(p, s, with(LocalDensity.current) { side.toPx() })
+    val dials = Dials(s.juice, s.fxIntensity, s.crystalFx, s.wordFx)
+    val demo = remember { Demo(dials) }
+    LaunchedEffect(dials) {
+        if (demo.shown == dials) return@LaunchedEffect
+        val reel = Reel(demo.shown, dials)
+        demo.shown = dials
+        demo.clock.snapTo(0f)
+        demo.reel = reel
+        try {
+            demo.clock.animateTo(Reel.REEL_MS.toFloat(), tween(Reel.REEL_MS, easing = LinearEasing))
+        } finally {
+            demo.reel = null
+        }
+    }
     Row(modifier.fillMaxWidth().background(p.card, RoundedCornerShape(18.dp)).border(1.dp, p.hairline, RoundedCornerShape(18.dp))
         .padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
         Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
@@ -84,6 +227,7 @@ internal fun Showcase(s: AppSettings, modifier: Modifier = Modifier) {
             val pad = 4.dp.toPx()
             with(sample) {
                 well(pad, pad, 6, 2, pad, 11.dp.toPx())
+                demo.reel?.let { reel -> return@Canvas with(reel) { play(sample, pad, pad, demo.clock.value) } }
                 for (i in 0..2) {
                     block(pad, pad, i, 0, SHOWN[i])
                     letter(pad, pad, 3 + i, 0, FUN[i])

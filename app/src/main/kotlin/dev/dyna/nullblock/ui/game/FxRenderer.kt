@@ -16,6 +16,7 @@ import dev.dyna.nullblock.ui.theme.Palette
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -31,13 +32,17 @@ class FxInk(cell: Float) {
 
 private fun unit(now: Float, start: Float, length: Float) = ((now - start) / length).coerceIn(0f, 1f)
 private fun easeOut(t: Float) = 1 - (1 - t) * (1 - t) * (1 - t)
+/** Shoots past the mark by about a tenth and comes back to rest on it. */
+internal fun backOut(t: Float): Float = (t - 1).let { 1 + it * it * (2.7f * it + 1.7f) }
 
 /** One frame of [fx]. Reads preallocated arrays only: no objects are created here. */
 fun DrawScope.drawFx(fx: FxPlaybackController, now: Float, art: BlockArt, ink: FxInk, g: PlayfieldGeometry) {
     val p = art.palette
     val rich = fx.intensity != FxIntensity.MINIMAL
     withTransform({ translate(g.boardLeft, g.boardTop) }) {
+        if (fx.rising) rise(fx, now, art)
         if (fx.landed != 0uL) landing(fx, now, art)
+        if (fx.juice.shove > 0f && fx.landed != 0uL && now < fx.juice.landMs) shoved(fx, now, art)
         if (rich && fx.relief != 0uL) breath(fx, now, p, ink, g.cell)
         departures(fx, now, art, rich)
         if (!rich) return@withTransform
@@ -59,9 +64,11 @@ fun DrawScope.drawFx(fx: FxPlaybackController, now: Float, art: BlockArt, ink: F
                 FxPlaybackController.MARK_AMP -> amp(now - start, x, y, art)
             }
         }
+        if (fx.bowAt >= 0f && now >= fx.bowAt) bow(fx, now - fx.bowAt, art)
+        flights(fx, now, art)
         squares(fx.particles, now, p, g.cell)
         if (fx.perfectAt >= 0f) perfect(now - fx.perfectAt, p, g, ink)
-        else if (fx.bestAt >= 0f && fx.juice.level != JuiceLevel.CALM) gilt(now - fx.bestAt, p, g, ink, fx.juice.level == JuiceLevel.JUICY)
+        else if (fx.bestAt >= 0f && fx.juice.level != JuiceLevel.CALM) gilt(now - fx.bestAt, p, g, ink, fx.juice.level >= JuiceLevel.JUICY)
     }
 }
 
@@ -79,14 +86,70 @@ private fun DrawScope.landing(fx: FxPlaybackController, now: Float, art: BlockAr
     val inset = cell * (1 - scale) / 2 + if (still) 0f else cell * .035f
     val side = cell - 2 * inset
     val glint = fx.juice.glint * (1 - t) * (1 - t * .5f)
+    val slideX = fx.glideX(now) * cell
+    val slideY = fx.glideY(now) * cell
     var cells = fx.landed and fx.removed.inv()
     while (cells != 0uL) {
         val i = cells.countTrailingZeroBits()
         cells = cells and (cells - 1uL)
-        val x = i % 8 * cell
-        val y = i / 8 * cell
+        val x = i % 8 * cell + slideX
+        val y = i / 8 * cell + slideY
         if ((loose shr i) and 1uL != 0uL) with(art) { drawTile(x, y, fx.colors[i].toInt(), fx.types[i], fx.armor[i].toInt(), scale) }
         drawRoundRect(art.palette.specular, Offset(x + inset, y + inset), Size(side, side), CornerRadius(side * art.roundness), alpha = glint)
+    }
+}
+
+/** The tiles beside a landing are shoved aside, the nearest first and hardest, and swing back into their cells. */
+private fun DrawScope.shoved(fx: FxPlaybackController, now: Float, art: BlockArt) {
+    val cell = art.cell
+    var cells = fx.seating and fx.landed.inv()
+    while (cells != 0uL) {
+        val i = cells.countTrailingZeroBits()
+        cells = cells and (cells - 1uL)
+        val age = now - fx.shoveAt[i]
+        val swing = if (age <= 0f) 0f else 1.55f * exp(-age / 66f) * sin(age * PI.toFloat() / 92f)
+        with(art) {
+            drawTile((i % 8 + fx.shoveX[i] * swing) * cell, (i / 8 + fx.shoveY[i] * swing) * cell, fx.colors[i].toInt(), fx.types[i],
+                fx.armor[i].toInt(), 1 - .05f * abs(swing))
+        }
+    }
+}
+
+/** A run begins: a light crosses the empty floor from corner to corner, and the tiles there are stand up in its wake. */
+private fun DrawScope.rise(fx: FxPlaybackController, now: Float, art: BlockArt) {
+    val cell = art.cell
+    val inset = cell * .05f
+    val side = Size(cell - 2 * inset, cell - 2 * inset)
+    for (i in 0..63) {
+        val age = now - (i / 8 + i % 8) * 18f
+        if (age <= 0f) continue
+        val x = i % 8 * cell
+        val y = i / 8 * cell
+        if ((fx.seating shr i) and 1uL != 0uL) {
+            val t = min(1f, age / 300f)
+            with(art) { drawTile(x, y, fx.colors[i].toInt(), fx.types[i], fx.armor[i].toInt(), max(.02f, backOut(t)), min(1f, t * 4)) }
+            continue
+        }
+        val t = age / 260f
+        if (t < 1f) drawRoundRect(art.palette.accent, Offset(x + inset, y + inset), side, CornerRadius(cell * .19f), alpha = .26f * sin(t * PI.toFloat()))
+    }
+}
+
+/** A run ends: what is left of the board takes a bow, row after row from the bottom up. */
+private fun DrawScope.bow(fx: FxPlaybackController, age: Float, art: BlockArt) {
+    val cell = art.cell
+    var cells = fx.seating
+    while (cells != 0uL) {
+        val i = cells.countTrailingZeroBits()
+        cells = cells and (cells - 1uL)
+        val t = ((age - (7 - i / 8) * 34f - abs(i % 8 - 3.5f) * 7f) / 340f).coerceIn(0f, 1f)
+        val hop = sin(t * PI.toFloat())
+        withTransform({
+            translate((i % 8 + .5f) * cell, (i / 8 + .5f - .42f * hop) * cell)
+            rotate((scatter(i, 3) - .5f) * 34f * hop * (1 - t), Offset.Zero)
+        }) {
+            with(art) { drawTile(-cell / 2, -cell / 2, fx.colors[i].toInt(), fx.types[i], fx.armor[i].toInt(), 1 + .1f * hop) }
+        }
     }
 }
 
@@ -167,6 +230,8 @@ private fun DrawScope.departures(fx: FxPlaybackController, now: Float, art: Bloc
             calm = calm and (calm - 1uL)
         }
     }
+    // In ARCADE they fly, and [flights] has them from the first frame.
+    if (fx.juice.toss > 0f) return
     var cells = if (rich) fx.removed and fx.relief.inv() else fx.removed
     while (cells != 0uL) {
         val i = cells.countTrailingZeroBits()

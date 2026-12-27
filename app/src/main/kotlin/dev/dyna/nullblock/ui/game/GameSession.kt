@@ -125,6 +125,7 @@ class GameSession(
     private fun finish(game: GameEngine) {
         targeting = Targeting.NONE
         watch(telemetry.checkpoint(game))
+        if (active) fx.fall(game.board, settings.value.fxIntensity, settings.value.juice)
         // Leaving a Zen run is a choice, not a defeat, so it does not sound like one.
         val chosen = game.info.mode == GameMode.ZEN
         feedback.play(if (chosen) Sfx.ZEN_RELIEF else Sfx.GAME_OVER)
@@ -217,6 +218,8 @@ class GameSession(
         memory.mode = game.info.mode
         restartClock()
         refresh()
+        // Only a board that is on screen makes an entrance, and only one that still has moves in it.
+        if (active && game.death == null) fx.rise(game.board, settings.value.fxIntensity, settings.value.juice)
     }
 
     // Moves

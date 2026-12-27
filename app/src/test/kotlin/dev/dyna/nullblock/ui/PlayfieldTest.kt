@@ -274,7 +274,7 @@ class PlayfieldTest : GraphTest() {
         rises("gold for a new best") { gold(double(it.juice.level, newBest = true)).toFloat() }
         assertEquals("a calm board holds still", listOf(0f, 0f), listOf(calm.juice.landMs, calm.punch))
         assertEquals(listOf(140f, 185f), listOf(lively.juice.landMs, juicy.juice.landMs))
-        assertEquals("paper is for JUICY alone", listOf(0, 0, 36), levels.map(::confetti))
+        assertEquals("paper is for JUICY and up", listOf(0, 0, 36, 36), levels.map(::confetti))
         assertEquals("two of the three tiles leave with their lines", 1uL shl 19, juicy.seating)
         assertEquals("a calm piece is part of the board at once", 0uL, calm.seating)
 
@@ -326,7 +326,7 @@ class PlayfieldTest : GraphTest() {
         for (level in JuiceLevel.entries) {
             val sizes = (0..600).map { level.arrival(it.toFloat()) }
             assertEquals("$level callouts rest at their own size", 1f, sizes.last(), 1e-4f)
-            assertEquals("$level", listOf(1f, 1.08f, 1.22f)[level.ordinal], sizes.max(), 1e-3f)
+            assertEquals("$level", listOf(1f, 1.08f, 1.22f, 1.34f)[level.ordinal], sizes.max(), 1e-3f)
         }
     }
 
@@ -414,10 +414,10 @@ class PlayfieldTest : GraphTest() {
                 score = 8_888L
                 val film = List(34) { ink(p.base) }
                 val peak = film.maxOf { it.first } / height.toFloat()
-                val wanted = listOf(1f, 1.08f, 1.15f)[level.ordinal]
+                val wanted = listOf(1f, 1.08f, 1.15f, 1.22f)[level.ordinal]
                 assertEquals("$theme $level peak", wanted, peak, .025f)
                 assertTrue("$level digits left the edge", film.all { it.second >= left - 1 })
-                assertEquals("$theme $level gilds", level == JuiceLevel.JUICY, film.any { it.third != p.text })
+                assertEquals("$theme $level gilds", level >= JuiceLevel.JUICY, film.any { it.third != p.text })
                 for (tone in film.map { it.third }) assertTrue("$theme $level ${contrast(tone, p.base)}", contrast(tone, p.base) >= 4.5f)
                 assertEquals("$level comes to rest", Triple(height, left, p.text), film.last())
                 val rest = frames.requested

@@ -12,13 +12,16 @@ import dev.dyna.nullblock.data.WordFxDensity
 import dev.dyna.nullblock.ui.crystal.HINT_MS
 import dev.dyna.nullblock.ui.crystal.ShardPool
 import dev.dyna.nullblock.ui.crystal.hintGlow
+import dev.dyna.nullblock.ui.game.scatter
 import dev.dyna.nullblock.words.WordAbility
 import dev.dyna.nullblock.words.WordGrid
 import dev.dyna.nullblock.words.WordPath
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -36,13 +39,78 @@ internal fun leaving(fx: WordFxController, now: Float, cell: Int, size: Int): Fl
     val dr = cell / size - from / size
     val dc = cell % size - from % size
     val away = sqrt((dr * dr + dc * dc).toFloat()) / (size * 1.42f)
-    return unit(now, fx.clearedAt + fx.tier.fade * .5f * away, fx.tier.fade * .5f)
+    return unit(now, fx.clearedAt + fx.fadeMs * .5f * away, fx.fadeMs * .5f)
 }
 
 /** The next wave comes down row by row, the top one first. */
-internal fun arriving(fx: WordFxController, now: Float, cell: Int, size: Int): Float {
+internal fun arriving(fx: WordFxController, now: Float, cell: Int, size: Int): Float = easeOut(descent(fx, now, cell, size))
+
+private fun descent(fx: WordFxController, now: Float, cell: Int, size: Int): Float {
     val turn = (cell / size + cell % size * .3f) / (size * 1.3f)
-    return easeOut(unit(now, fx.dealtAt + fx.tier.enter * .5f * turn, fx.tier.enter * .5f))
+    return unit(now, fx.dealtAt + fx.enterMs * .5f * turn, fx.enterMs * .5f)
+}
+
+/** Falls to the page, bounces off it once, and lies still. 1 is on the page. */
+private fun bounce(t: Float): Float = if (t < .62f) (t / .62f).let { it * it } else 1 - .13f * sin((t - .62f) / .38f * PI.toFloat())
+
+/** A letter off its seat by [dx], [dy] cells and out of true by [turn] degrees. */
+private fun DrawScope.loose(letter: Char, cell: Int, dx: Float, dy: Float, turn: Float, scale: Float, alpha: Float, art: WordArt, g: WordGeometry) {
+    val x = g.centerX(cell) + dx * g.cell
+    val y = g.centerY(cell) + dy * g.cell
+    withTransform({ if (turn != 0f) rotate(turn, Offset(x, y)) }) {
+        with(art.letters) { letter(letter, x, y, art.tiles.ink, alpha, scale) }
+    }
+}
+
+/** How high letter [i] of the page is on its bow, from 0 to 1: one hop each, corner to corner. */
+private fun bowing(fx: WordFxController, now: Float, i: Int, size: Int): Float {
+    if (fx.bowAt < 0f) return 0f
+    val turn = (i / size + i % size) / (2f * size - 2)
+    return sin(unit(now, fx.bowAt + fx.bowMs * .55f * turn, fx.bowMs * .45f) * PI.toFloat())
+}
+
+/**
+ * The ARCADE page while a word closes. Its letters leap off it one after another and tip as they go. When the pill snaps
+ * shut the jolt runs out through the letters around it. A solved or finished page takes its bow in the same way.
+ */
+private fun DrawScope.leapingLetters(fx: WordFxController, now: Float, grid: WordGrid, art: WordArt, g: WordGeometry) {
+    val juice = fx.juice
+    val path = fx.found
+    val n = if (path.exists) path.length else 0
+    val since = now - fx.tier.lock
+    for (i in 0 until g.size * g.size) {
+        if (n > 0 && i in path) continue
+        val up = bowing(fx, now, i, g.size)
+        var dx = 0f
+        var dy = -.42f * up
+        var scale = 1 + .22f * up
+        if (n > 0 && since > 0f) {
+            // From the nearest point of the word, straight out.
+            val ray = path.direction
+            val px = (i % g.size - path.start % g.size).toFloat()
+            val py = (i / g.size - path.start / g.size).toFloat()
+            val along = ((px * ray.dc + py * ray.dr) / if (ray.isDiagonal) 2f else 1f).coerceIn(0f, n - 1f)
+            val ox = px - ray.dc * along
+            val oy = py - ray.dr * along
+            val far = sqrt(ox * ox + oy * oy)
+            val age = since - 30f * (far - 1)
+            if (age > 0f && far < 4.5f) {
+                val swing = 1.5f * exp(-age / 75f) * sin(age * PI.toFloat() / 125f) / far
+                dx += ox / far * juice.ripple * swing
+                dy += oy / far * juice.ripple * swing
+                scale += .1f * swing
+            }
+        }
+        loose(grid.letter(i), i, dx, dy, juice.tumble * .6f * up * if ((i + i / g.size) % 2 == 0) 1f else -1f, scale, 1f, art, g)
+    }
+    // Drawn last, so that a letter in the air is over its neighbours.
+    for (k in 0 until n) {
+        val swing = juice.swing((now - fx.tier.lock * k / max(1, n - 1)) / juice.hopMs)
+        val up = bowing(fx, now, path[k], g.size)
+        val side = if (k % 2 == 0) 1f else -1f
+        loose(grid.letter(path[k]), path[k], 0f, -juice.leap * max(0f, swing) - .42f * up, juice.tumble * (swing + .6f * up) * side,
+            1 + juice.hop * swing + .22f * up, 1f, art, g)
+    }
 }
 
 /**
@@ -54,6 +122,7 @@ private fun hop(fx: WordFxController, now: Float, i: Int): Float =
 
 /** The letters of a board on which [fx] has a word closing at [now]. */
 internal fun DrawScope.hoppingLetters(fx: WordFxController, now: Float, grid: WordGrid, art: WordArt, g: WordGeometry) {
+    if (fx.juice.leap > 0f) return leapingLetters(fx, now, grid, art, g)
     val ink = art.tiles.ink
     val path = fx.found
     with(art.letters) {
@@ -69,10 +138,22 @@ internal fun DrawScope.hoppingLetters(fx: WordFxController, now: Float, grid: Wo
 
 /** The letters while one wave replaces another. */
 internal fun DrawScope.dealLetters(fx: WordFxController, now: Float, next: WordGrid, art: WordArt, g: WordGeometry) {
+    val tumble = fx.juice.tumble
+    if (fx.opening) return droppingLetters(fx, now, next, tumble, art, g)
     val old = fx.solved?.grid ?: return
     val ink = art.tiles.ink
     // Nothing leaves before the last word has had its moment.
     if (now < fx.clearedAt) return hoppingLetters(fx, now, old, art, g)
+    if (tumble > 0f) {
+        if (now >= fx.dealtAt) return droppingLetters(fx, now, next, tumble, art, g)
+        // Each letter hops off its seat, turns over and falls out of the page.
+        for (i in 0 until old.size * old.size) {
+            val t = leaving(fx, now, i, old.size)
+            val side = scatter(i, 1) - .5f
+            loose(old.letter(i), i, side * 1.3f * t, -1.5f * t + 3.6f * t * t, side * 9 * tumble * t, 1 + .3f * t * (1 - t), 1 - t * t * t, art, g)
+        }
+        return
+    }
     with(art.letters) {
         if (now < fx.dealtAt) for (i in 0 until old.size * old.size) {
             val t = leaving(fx, now, i, old.size)
@@ -84,6 +165,16 @@ internal fun DrawScope.dealLetters(fx: WordFxController, now: Float, next: WordG
             val t = arriving(fx, now, i, next.size)
             letter(next.letter(i), g.centerX(i), g.centerY(i) - g.cell * .55f * (1 - t), ink, t)
         }
+    }
+}
+
+/** The letters of a new page come down on it row by row, bounce once and lie still. */
+private fun DrawScope.droppingLetters(fx: WordFxController, now: Float, next: WordGrid, tumble: Float, art: WordArt, g: WordGeometry) {
+    for (i in 0 until next.size * next.size) {
+        val t = descent(fx, now, i, next.size)
+        if (t <= 0f) continue
+        val down = bounce(t)
+        loose(next.letter(i), i, 0f, -1.2f * (1 - down), (scatter(i, 2) - .5f) * 4 * tumble * (1 - t), 1.25f - .25f * t, min(1f, t * 3.5f), art, g)
     }
 }
 
@@ -164,7 +255,8 @@ private fun DrawScope.miss(fx: WordFxController, now: Float, art: WordArt, g: Wo
     val p = art.palette
     val fade = if (fx.density == WordFxDensity.OFF) 1f else 1 - smooth(t)
     val tint = if (fx.calm) p.subtext else p.danger
-    val end = fx.missed.length - 1f
+    // In ARCADE it snaps back to where the finger began, like a rubber band that found nothing to hold on to.
+    val end = (fx.missed.length - 1f) * if (fx.juice.curtain) 1 - smooth(unit(t, .12f, .7f)) else 1f
     along(fx.missed, 0f, end, WordArt.LIVE, tint, .26f * fade, art, g)
     along(fx.missed, 0f, end, WordArt.LIVE, tint, .9f * fade, art, g, art.edge)
 }
@@ -261,7 +353,7 @@ private fun DrawScope.ripple(fx: WordFxController, now: Float, art: WordArt, g: 
     val y = g.centerY(fx.found.end)
     val rings = if (fx.density == WordFxDensity.HYPER) 3 else 1
     for (i in 0 until rings) {
-        val t = unit(now, fx.clearedAt + i * 70f, fx.tier.fade * 1.35f)
+        val t = unit(now, fx.clearedAt + i * 70f, fx.fadeMs * 1.35f)
         if (t <= 0f || t >= 1f) continue
         val tint = if (i == 0) p.blockGlows[fx.slot] else p.blocks[(fx.slot + i) % p.blocks.size]
         drawCircle(tint, g.board * 1.25f * easeOut(t), Offset(x, y), (if (rings == 1) .5f else .75f) * (1 - t), art.ring(t))

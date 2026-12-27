@@ -629,6 +629,29 @@ class WordPlayfieldTest : GraphTest() {
         fx.cancel()
         fx.hint(WordFxDensity.RICH, grid, 44, JuiceLevel.JUICY)
         meter.assertFree("words idle hint") { drawWordLight(fx, it * 3.7f, art, g) }
+
+        // ARCADE: letters that leave the page, come down on it, and take a bow.
+        fx.cancel()
+        fx.capture(game)
+        assertEquals(WordSwipe.FOUND, game.find(1))
+        fx.play(WordFxDensity.HYPER, game.events, false, JuiceLevel.ARCADE)
+        meter.assertFree("words leaping letters") {
+            marks(game, fx, it * 2.5f, art, g)
+            hoppingLetters(fx, it * 2.5f, grid, art, g)
+        }
+        fx.cancel()
+        fx.arrive(WordFxDensity.HYPER, JuiceLevel.ARCADE)
+        // The paper takes letters without counting them, so each frame signs with a stroke.
+        meter.assertFree("words dropping letters") {
+            drawRect(Color.Unspecified)
+            dealLetters(fx, 60f + it, grid, art, g)
+        }
+        fx.cancel()
+        fx.bow(WordFxDensity.HYPER, JuiceLevel.ARCADE)
+        meter.assertFree("words bow") {
+            drawRect(Color.Unspecified)
+            hoppingLetters(fx, it * 2f, grid, art, g)
+        }
     }
 
     // Pictures of moments that only exist for a few frames.

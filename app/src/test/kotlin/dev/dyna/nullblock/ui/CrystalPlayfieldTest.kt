@@ -596,14 +596,17 @@ class CrystalPlayfieldTest : GraphTest() {
         val g = CrystalGeometry(996f, 1200f, 3f)
         val art = CrystalArt(AppTheme.SAKURA_CREAM.palette, g.cell)
         val ink = CrystalInk(art.palette, g.cell)
-        val meter = DrawMeter()
+        for (juice in listOf(JuiceLevel.JUICY, JuiceLevel.ARCADE)) freeAt(juice, DrawMeter(), art, ink, g)
+    }
+
+    private fun freeAt(juice: JuiceLevel, meter: DrawMeter, art: CrystalArt, ink: CrystalInk, g: CrystalGeometry) {
         val (info, a, b) = deepSwap(CrystalMode.ZEN, 4)
         val game = CrystalEngine(info)
         val fx = CrystalFxController(feedback)
         fx.capture(game.board)
         assertTrue(game.swap(a, b))
-        fx.play(CrystalFxDensity.HYPER, game.events, false, 0f, JuiceLevel.JUICY, 9_000)
-        meter.assertFree("crystal rubbery swap with its gleam") { drawMotion(fx, 10f + it * .5f, art, ink, g) }
+        fx.play(CrystalFxDensity.HYPER, game.events, false, 0f, juice, 9_000)
+        meter.assertFree("$juice crystal rubbery swap with its gleam") { drawMotion(fx, 10f + it * .5f, art, ink, g) }
         val clock = BroadcastFrameClock()
         val job = CoroutineScope(Dispatchers.Unconfined + clock).launch { fx.run() }
         var nanos = 0L
@@ -612,6 +615,14 @@ class CrystalPlayfieldTest : GraphTest() {
                 clock.sendFrame(nanos)
                 nanos += 8_000_000
                 check(nanos < 8_000_000_000L) { what }
+            }
+        }
+        if (juice == JuiceLevel.ARCADE) {
+            until("gems on their way out") { (0..63).any { fx.goneMs[it] in 1f..fx.clockMs } }
+            val leaving = fx.clockMs
+            meter.assertFree("$juice crystals leaving") {
+                drawMotion(fx, leaving + it * .3f, art, ink, g)
+                fx.twist(leaving + it * .3f)
             }
         }
         until("a landing") { (0..63).count { fx.squash(it, fx.clockMs) > .08f } >= 3 && fx.lights.count > 0 }
@@ -627,8 +638,16 @@ class CrystalPlayfieldTest : GraphTest() {
         job.cancel()
         fx.cancel()
         fx.capture(game.board)
-        fx.hint(CrystalFxDensity.RICH, 27, 35, JuiceLevel.JUICY)
-        meter.assertFree("crystal idle hint") { drawMotion(fx, it * 3.7f, art, ink, g) }
+        fx.hint(CrystalFxDensity.RICH, 27, 35, juice)
+        meter.assertFree("$juice crystal idle hint") { drawMotion(fx, it * 3.7f, art, ink, g) }
+        if (juice != JuiceLevel.ARCADE) return
+        fx.cancel()
+        fx.arrive(game.board, CrystalFxDensity.HYPER, juice)
+        meter.assertFree("$juice crystal rain") { drawMotion(fx, 100f + it * 1.7f, art, ink, g) }
+        fx.cancel()
+        fx.bow(game.board, CrystalFxDensity.HYPER, juice)
+        meter.assertFree("$juice crystal bow") { drawMotion(fx, it * 2f, art, ink, g) }
+        fx.cancel()
     }
 
     // Pictures of moments that only exist for a few frames.

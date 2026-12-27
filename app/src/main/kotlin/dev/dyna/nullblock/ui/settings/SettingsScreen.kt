@@ -10,8 +10,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import dev.dyna.nullblock.audio.GameFeedback
 import dev.dyna.nullblock.audio.Haptic
@@ -30,6 +32,7 @@ import dev.dyna.nullblock.ui.theme.LocalTap
 import dev.dyna.nullblock.ui.theme.Type
 import dev.dyna.nullblock.ui.theme.palette
 import dev.dyna.nullblock.words.WordMode
+import kotlin.math.max
 
 enum class SettingsTab(internal val framed: Boolean) { THEME(false), PIECES(false), FEEL(true), DATA(true) }
 
@@ -119,6 +122,38 @@ private fun PiecesTab(s: AppSettings, repository: SettingsRepository, pick: ((Ap
 
 @Composable
 private fun FeelTab(s: AppSettings, repository: SettingsRepository, feedback: GameFeedback, tap: () -> Unit) {
+    Group("Animation") {
+        // The new level answers for itself, so whatever is calm is calm from its very first tap. The showcase above plays it once.
+        Choice("All games", MotionPreset.entries, MotionPreset.of(s), { next ->
+            if (next != null && next != MotionPreset.of(s)) {
+                repository.update(next::on)
+                tap()
+            }
+        }, quiet = true) { it?.title.orEmpty() }
+        Text(motionNote(s), style = Type.label, color = LocalPalette.current.subtext)
+        Choice("Juice", JuiceLevel.entries, s.juice, { next ->
+            repository.update { it.copy(juice = next) }
+            if (next != s.juice) tap()
+        }, quiet = true) { it.title }
+        Choice("Block FX", FxIntensity.entries, s.fxIntensity, { next -> repository.update { it.copy(fxIntensity = next) } }) { it.title }
+        Choice("Crystal FX", CrystalFxDensity.entries, s.crystalFx, { next ->
+            repository.update { it.copy(crystalFx = next) }
+            // A denser setting answers with a deeper chain.
+            if (next != CrystalFxDensity.OFF) {
+                feedback.play(Sfx.cascade(next.ordinal * 2))
+                feedback.play(Haptic.CLEAR)
+            }
+        }, quiet = true) { it.title }
+        Choice("Word FX", WordFxDensity.entries, s.wordFx, { next ->
+            repository.update { it.copy(wordFx = next) }
+            // And a denser one here with a higher string.
+            if (next != WordFxDensity.OFF) {
+                feedback.play(Sfx.wordFind(next.ordinal * 2))
+                feedback.play(Haptic.CLEAR)
+            }
+        }, quiet = true) { it.title }
+        Choice("Swap hint", SwapHint.entries, s.swapHint, { next -> repository.update { it.copy(swapHint = next) } }) { it.label }
+    }
     Group("Block pieces") {
         Choice("Dealing", BlockDealing.entries, s.dealing, { next -> repository.update { it.copy(dealing = next) } }) { it.label }
         Text(when (s.dealing) {
@@ -140,33 +175,6 @@ private fun FeelTab(s: AppSettings, repository: SettingsRepository, feedback: Ga
             repository.update { it.copy(haptics = next) }
             feedback.play(Haptic.CLEAR)
         }, quiet = true) { it.title }
-    }
-    Group("Effects") {
-        Choice("Block FX", FxIntensity.entries, s.fxIntensity, { next -> repository.update { it.copy(fxIntensity = next) } }) { it.title }
-        Choice("Crystal FX", CrystalFxDensity.entries, s.crystalFx, { next ->
-            repository.update { it.copy(crystalFx = next) }
-            // A denser setting answers with a deeper chain.
-            if (next != CrystalFxDensity.OFF) {
-                feedback.play(Sfx.cascade(next.ordinal * 2))
-                feedback.play(Haptic.CLEAR)
-            }
-        }, quiet = true) { it.title }
-        Choice("Word FX", WordFxDensity.entries, s.wordFx, { next ->
-            repository.update { it.copy(wordFx = next) }
-            // And a denser one here with a higher string.
-            if (next != WordFxDensity.OFF) {
-                feedback.play(Sfx.wordFind(next.ordinal * 2))
-                feedback.play(Haptic.CLEAR)
-            }
-        }, quiet = true) { it.title }
-    }
-    Group("Little moments") {
-        // The new level answers for itself, so CALM is calm from its very first tap.
-        Choice("Juice", JuiceLevel.entries, s.juice, { next ->
-            repository.update { it.copy(juice = next) }
-            if (next != s.juice) tap()
-        }, quiet = true) { it.title }
-        Choice("Swap hint", SwapHint.entries, s.swapHint, { next -> repository.update { it.copy(swapHint = next) } }) { it.label }
     }
     Group("Hands and HUD") {
         Choice("Thumb lift", ThumbLift.entries, s.thumbLift, { next -> repository.update { it.copy(thumbLift = next) } }) {
@@ -232,11 +240,27 @@ private fun Group(title: String, content: @Composable ColumnScope.() -> Unit) {
     }
 }
 
+/** The width a name and four words need beside each other, against the size of the words. A length in sp would not grow with them. */
+private const val ROOMY = 22
+
+/** A name with its choices beside it, or below it where large text or a small phone leaves the words no room. */
 @Composable
 private fun <T> Choice(name: String, options: List<T>, selected: T, onSelect: (T) -> Unit, quiet: Boolean = false, label: (T) -> String) {
     val p = LocalPalette.current
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(name, style = Type.body, color = p.subtext, modifier = Modifier.width(92.dp))
-        Segmented(options, selected, onSelect, Modifier.weight(1f), style = Type.strong, quiet = quiet, label = label)
+    Layout({
+        Text(name, style = Type.body, color = p.subtext)
+        Segmented(options, selected, onSelect, style = Type.strong, quiet = quiet, label = label)
+    }) { (title, picker), constraints ->
+        val width = constraints.maxWidth
+        val beside = width >= ROOMY * Type.strong.fontSize.toPx()
+        val indent = if (beside) 92.dp.roundToPx() else 0
+        val words = title.measure(Constraints(maxWidth = if (beside) indent else width))
+        val keys = picker.measure(Constraints.fixedWidth(width - indent))
+        val top = if (beside) 0 else words.height + 4.dp.roundToPx()
+        val height = max(words.height, top + keys.height)
+        layout(width, height) {
+            words.placeRelative(0, if (beside) Alignment.CenterVertically.align(words.height, height) else 0)
+            keys.placeRelative(indent, if (beside) Alignment.CenterVertically.align(keys.height, height) else top)
+        }
     }
 }

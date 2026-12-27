@@ -420,7 +420,9 @@ class DrawPerformanceAuditTest {
                 board.clear(gone)
                 fx.play(FxIntensity.FULL, gone, Lines(0b1100), listOf(FxEvent.LineClearWave(Lines(0b1100), 300)), false, 4, 900, 7, false,
                     juiceLevel = level, newBest = true)
-                assertEquals("three tiles of the piece stay", if (level == JuiceLevel.CALM) 0 else 3, fx.seating.countOneBits())
+                val seated = if (level == JuiceLevel.CALM) 0 else 3
+                if (level == JuiceLevel.ARCADE) assertTrue("the tiles around it are shoved as well", fx.seating.countOneBits() > seated)
+                else assertEquals("three tiles of the piece stay", seated, fx.seating.countOneBits())
                 if (level == JuiceLevel.JUICY) assertTrue("a full sky: ${fx.particles.count}", fx.particles.count > 140)
                 val name = "$level $style $theme"
                 audit("block landing, $name") {
@@ -432,6 +434,22 @@ class DrawPerformanceAuditTest {
                     board(board, art, floor, g, 3f, fx.seating)
                     drawFx(fx, 90f + (it and 255), art, ink, g)
                     fx.knock(90f + (it and 255))
+                }
+                if (level == JuiceLevel.ARCADE) {
+                    assertTrue("every tile that left is in the air: ${fx.toss.count}", fx.toss.count == 16)
+                    fx.cancel()
+                    fx.rise(board, FxIntensity.FULL, level)
+                    audit("block rise, $name") {
+                        board(board, art, floor, g, 3f, fx.seating)
+                        drawFx(fx, 60f + (it and 255), art, ink, g)
+                    }
+                    fx.cancel()
+                    fx.fall(board, FxIntensity.FULL, level)
+                    audit("block bow, $name") {
+                        board(board, art, floor, g, 3f, fx.seating)
+                        drawFx(fx, (it and 511).toFloat(), art, ink, g)
+                    }
+                    fx.cancel()
                 }
                 audit("piece in hand, $name") {
                     if (it == 0) {

@@ -97,7 +97,7 @@ class CrystalFxTest {
     }
 
     @Test fun everyPlaybackLandsExactlyOnTheEnginesBoard() {
-        for (density in CrystalFxDensity.entries) for (mode in CrystalMode.entries) {
+        for (juice in listOf(JuiceLevel.LIVELY, JuiceLevel.ARCADE)) for (density in CrystalFxDensity.entries) for (mode in CrystalMode.entries) {
             val game = CrystalEngine(crystalInfo(mode, 31L + density.ordinal))
             val random = Random(density.ordinal * 7 + mode.ordinal)
             val bot = CrystalBot(density.ordinal, .8)
@@ -110,13 +110,13 @@ class CrystalFxTest {
                     val cell = random.nextInt(64)
                     if (!(if (random.nextBoolean()) game.transmute(cell) else game.shatter(cell))) game.shatter(cell)
                 } else bot.choose(game.board).let { (a, b) -> assertTrue(game.swap(a, b)) }
-                fx.play(density, game.events, false)
+                fx.play(density, game.events, false, juiciness = juice)
                 fx.tour(120)
                 fx.assertAtRest()
                 // The last picture is kept, so it can be held against the engine after the fact.
                 for (i in 0..63) {
-                    assertEquals("$density $mode swap $it cell $i", game.board.color(i), fx.hue[i].toInt())
-                    assertEquals("$density $mode swap $it cell $i", game.board.special(i).ordinal, fx.kind[i].toInt())
+                    assertEquals("$juice $density $mode swap $it cell $i", game.board.color(i), fx.hue[i].toInt())
+                    assertEquals("$juice $density $mode swap $it cell $i", game.board.special(i).ordinal, fx.kind[i].toInt())
                 }
             }
         }
@@ -197,6 +197,56 @@ class CrystalFxTest {
             }
         }
         println("AUDIT longest crystal chain scheduled at $longest ms, played inside ${CrystalFxController.MAX_SETTLE_MS} ms")
+    }
+
+    /** What ARCADE adds is travel, not waiting: the board is playable again in the time a plain swap may take. */
+    @Test fun arcadeTakesNoLongerThanItMay() {
+        for ((density, most) in listOf(CrystalFxDensity.OFF to 200f, CrystalFxDensity.SUBTLE to 520f, CrystalFxDensity.RICH to 600f,
+            CrystalFxDensity.HYPER to 640f)) {
+            val (game, swap) = simpleSwap()
+            val fx = CrystalFxController(feedback)
+            fx.capture(game.board)
+            game.swap(swap.first, swap.second)
+            fx.play(density, game.events, false, juiciness = JuiceLevel.ARCADE)
+            println("ARCADE plain swap at $density settles in ${fx.settleMs} ms")
+            assertTrue("$density settles in ${fx.settleMs} ms", fx.settleMs <= most)
+        }
+        val fx = CrystalFxController(feedback)
+        val bot = CrystalBot(5, 1.0)
+        val game = CrystalEngine(CrystalRunInfo(CrystalMode.ZEN, 77))
+        var longest = 0f
+        repeat(300) {
+            fx.capture(game.board)
+            bot.choose(game.board).let { (a, b) -> game.swap(a, b) }
+            fx.play(CrystalFxDensity.HYPER, game.events, false, juiciness = JuiceLevel.ARCADE)
+            if (fx.settleMs > longest) {
+                longest = fx.settleMs
+                assertTrue(fx.tour().settledAt <= CrystalFxController.MAX_SETTLE_MS + 40)
+            }
+        }
+    }
+
+    @Test fun theCurtainShowsTheEnginesBoardAndGoes() {
+        val game = CrystalEngine(CrystalRunInfo(CrystalMode.ZEN, 9))
+        for (juice in JuiceLevel.entries) for (density in CrystalFxDensity.entries) {
+            val shown = juice == JuiceLevel.ARCADE && density != CrystalFxDensity.OFF
+            val fx = CrystalFxController(feedback)
+            feedback.sounds.clear()
+            fx.arrive(game.board, density, juice)
+            assertEquals("$juice $density", !shown, fx.settled)
+            if (shown) {
+                assertTrue("playable in ${fx.settleMs} ms", fx.settleMs < 560f)
+                fx.tour()
+                for (i in 0..63) assertEquals(game.board.color(i), fx.hue[i].toInt())
+            }
+            fx.assertAtRest()
+            fx.bow(game.board, density, juice)
+            assertEquals("$juice $density", shown, fx.durationMs > 0f)
+            assertTrue("nobody waits for a bow", fx.settled)
+            if (shown) fx.tour()
+            fx.assertAtRest()
+            assertEquals("a picture, not a noise", emptyList<Sfx>(), feedback.sounds)
+        }
     }
 
     @Test fun aTouchHurriesTheChainAndAQueuedSwapFiresOnLanding() {

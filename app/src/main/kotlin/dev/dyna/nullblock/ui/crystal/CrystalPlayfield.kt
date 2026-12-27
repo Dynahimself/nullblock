@@ -68,6 +68,7 @@ fun CrystalPlayfield(session: CrystalSession, modifier: Modifier = Modifier) {
             val zoom = fx.zoom(now)
             scaleX = zoom
             scaleY = zoom
+            rotationZ = fx.twist(now)
         }
         Box(Modifier.fillMaxSize().crystalInput(session, touch) { currentGeometry }) {
             Canvas(Modifier.fillMaxSize().graphicsLayer()) { crystalWell(floor, geometry, density) }

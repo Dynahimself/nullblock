@@ -20,6 +20,8 @@ Main code is under `app/src/main/kotlin/dev/dyna/nullblock/`, tests mirror it un
 | `Host.kt`, `ui/Stage.kt` | Runtime detection and adaptive layout. Wide windows use a side rail and full-height board. Check `ui/LandscapeTest.kt` for input, resize, long-play and label tests |
 | `ui/LiveSession.kt` | Shared clock and run lifecycle behind all three `*Session.kt` files |
 | `ui/game/`, `ui/crystal/`, `ui/words/` | One folder per game: screen, canvas, FX, session, sheets. `ui/game/Juice.kt` holds HUD & Block juice timing; `ui/crystal/IdleHint.kt` is the one-shot 0-Hz idle hint shared by Crystal & Words (skipped in CIPHER). Gem outlines/pixels are in `GemShapes.kt`, facets in `GemFacets.kt`, finishes in `CrystalArt.kt`; letter tiles in `LetterTiles.kt` |
+| `ui/game/TileToss.kt`, `Sway.kt` | Block tile flights, drag lean and footprint pulse |
+| `ui/settings/Motion.kt`, `SettingsPreviews.kt` | All games presets derived from four saved settings, one-shot Reel and Demo |
 | `ui/components/BoardFloor.kt` | Shared board floor surfaces (`RECESSED`, `CHECKER`, `SOFT_GLOW`) |
 | `ui/stats/` | Telemetry Lab |
 | `ui/theme/Palette.kt` | The only place that names a raw colour |
@@ -32,6 +34,8 @@ Tests to copy from: `ui/Harness.kt`, `ui/CrystalHarness.kt` and `ui/WordHarness.
 The UI test harness supports window width, `resize()`, mouse input, scale and `cut()` for clipped labels. Pause the sound looper before testing queued events in Robolectric.
 
 See [Block dealing](docs/block-dealing.md) for DealingComparisonTest results (app/build/screenshots/dealing_comparison.txt). Never regenerate the 4.0.1 fixture app/src/test/resources/block-ruleset-1.txt. Compare decoded snapshots since Robolectric and JVM JSON key order differs. Use Phone.type() for text input.
+
+ArcadeTest.film() captures arcade_*.png on the FX clock. Allow 48 ms before input on a new run and 1.05 s for Arcade results to settle. Translucent graphics layers can crop overflow in software. Check settings labels with cut() at 1.3x and 320 dp.
 
 ## Build and test
 
@@ -54,6 +58,7 @@ scripts/laptop-build.sh -PcomposeCompilerReports=true testDebugUnitTest --rerun 
 - On Waydroid bypass SoundPool and MediaCodec. Attach LoudnessEnhancer only to a positive private session ID. Session 0 targets the entire mix.
 - Keep `nosensor` and the activity configuration handling in the manifest. Run landscape resize tests after any change to them.
 - **Zero idle work.** A still board, a covered board and a paused app draw no frames. No infinite transitions. Only the game on screen runs its clock.
+- Arcade motion defaults off. Block Reduced caps juice at Lively and Minimal at Calm. Only animate entrances and endings on screen. Crystal entrance must settle within 560 ms, and Blitz skips it.
 - **Zero steady-state allocation** in the engines, and none from drawing. Ranges, iterators and lambdas in hot paths count.
 - Every composable stays skippable.
 - **Colours come from `Palette.kt`** only. Text in a palette hue must use `p.legible(hue, ground)` with the real background (`PaletteTest` enforces it). Settings use discrete selectors, never sliders.
@@ -81,7 +86,7 @@ Older Waydroid images can size the physical Android display from the first tiled
 ## Releasing
 
 1. Raise `versionCode` and `versionName` in `app/build.gradle.kts`.
-2. Run the full command. The script checks the signature and the three ABIs.
+2. Run the full command. The script checks the signature and supported ABIs.
 3. Tag `vX.Y.Z` and publish a GitHub release with the asset `NullBlock-vX.Y.Z.apk`. Obtainium follows these releases.
 4. Update `version` and `apkHash` in `flake.nix` to match the published APK.
 

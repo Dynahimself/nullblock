@@ -31,6 +31,8 @@ class DragController {
     /** Snapped board cell of the piece's top-left corner, or -1. */
     var anchor by mutableIntStateOf(-1)
         private set
+    /** How the piece leans on its way. Looks only. */
+    internal val sway = Sway()
     var piece by mutableStateOf<TrayPiece?>(null)
         private set
     var held by mutableStateOf(false)
@@ -60,14 +62,16 @@ class DragController {
         lastCell = -1
         switches = 0
         armed = false
+        sway.clear()
         held = true
         this.slot = slot
     }
 
-    /** Returns true when the piece settles over a new legal cell. */
-    fun move(x: Float, y: Float, geometry: PlayfieldGeometry, thumbLift: Float, slop: Float): Boolean {
+    /** Returns true when the piece settles over a new legal cell. It leans up to [lean] degrees behind the hand. */
+    fun move(x: Float, y: Float, geometry: PlayfieldGeometry, thumbLift: Float, slop: Float, lean: Float = 0f): Boolean {
         val def = piece?.def ?: return false
         if (!held) return false
+        sway.push((x - this.x) / geometry.cell, lean)
         this.x = x
         this.y = y
         // A plain tap must never drop a piece on whatever lies above the tray.
@@ -80,6 +84,7 @@ class DragController {
         if (next < 0 || next == lastCell) return false
         if (lastCell >= 0) switches++
         lastCell = next
+        sway.snap(lean)
         return true
     }
 
@@ -98,6 +103,7 @@ class DragController {
         anchor = -1
         lift = 0f
         flex = 0f
+        sway.clear()
         slot = -1
         piece = null
     }

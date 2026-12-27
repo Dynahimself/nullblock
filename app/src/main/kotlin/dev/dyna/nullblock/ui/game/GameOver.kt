@@ -1,6 +1,9 @@
 package dev.dyna.nullblock.ui.game
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -9,21 +12,27 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
+import dev.dyna.nullblock.data.JuiceLevel
 import dev.dyna.nullblock.engine.DeathReason
 import dev.dyna.nullblock.engine.FairnessSpec
 import dev.dyna.nullblock.engine.GameMode
 import dev.dyna.nullblock.ui.*
 import dev.dyna.nullblock.ui.components.*
+import dev.dyna.nullblock.ui.theme.LocalJuiceLevel
 import dev.dyna.nullblock.ui.theme.LocalPalette
 import dev.dyna.nullblock.ui.theme.Type
 
@@ -85,9 +94,39 @@ internal fun EmblemFigure(value: String) =
 /** How long a finished board stands on its own before the results cover it. */
 internal const val RESULTS_DELAY_MS = 480
 
+/** The ARCADE entrance of the results, in milliseconds from the moment the card appears. */
+private const val ACT_MS = 1050
+private const val CARD_MS = 380f
+private const val TALLY_FROM = 180f
+private const val TALLY_MS = 560f
+private const val STAMP_FROM = 740f
+private const val STAMP_MS = 220f
+private const val STATS_FROM = 240f
+
+/**
+ * How far one part of an ARCADE entrance is, from 0 to 1, when it starts [from] milliseconds in and takes [length].
+ * Everywhere else the act is over before it began. Read it while drawing.
+ */
+private fun Animatable<Float, *>.part(from: Float, length: Float) = ((value * ACT_MS - from) / length).coerceIn(0f, 1f)
+
+/** Counts the score up from nothing, once. All that is composed on the way is the figure. */
+@Composable
+private fun TallyScore(score: Long, style: TextStyle, act: Animatable<Float, *>) {
+    val value by remember(score, act) {
+        derivedStateOf {
+            val left = 1 - act.part(TALLY_FROM, TALLY_MS)
+            if (left == 0f) score else (score * (1.0 - left * left * left)).toLong()
+        }
+    }
+    val spoken = remember(score) { grouped(score) }
+    Text(grouped(value), style = style, color = LocalPalette.current.text, maxLines = 1,
+        modifier = Modifier.clearAndSetSemantics { contentDescription = spoken })
+}
+
 /**
  * The one results card, for every game. It arrives after the last effect has played, so the final
- * move is seen before the score. [report] only keys the entrance, [delayMs] holds it back.
+ * move is seen before the score. [report] only keys the entrance, [delayMs] holds it back. In ARCADE the card
+ * springs up, the score is counted out and the rest falls into place. Its buttons work from the start.
  */
 @Composable
 internal fun ResultCard(headline: String, report: Any, score: Long, best: Long, newBest: Boolean, seedCode: String,
@@ -95,7 +134,10 @@ internal fun ResultCard(headline: String, report: Any, score: Long, best: Long, 
     onPlayAgain: () -> Unit, onReplay: () -> Unit, onInspect: () -> Unit, onDismiss: () -> Unit, onCopied: () -> Unit,
     delayMs: Int) {
     val p = LocalPalette.current
-    val entrance = rememberEntrance(report, delayMs, durationMs = 240)
+    val lively = LocalJuiceLevel.current == JuiceLevel.ARCADE
+    val entrance = rememberEntrance(report, delayMs, durationMs = if (lively) 150 else 240)
+    val act = remember(report) { Animatable(if (lively) 0f else 1f) }
+    LaunchedEffect(act) { if (act.value < 1f) act.animateTo(1f, tween(ACT_MS, delayMs, LinearEasing)) }
     BackHandler(onBack = onDismiss)
     Box(
         Modifier.fillMaxSize().graphicsLayer { alpha = entrance.value }.background(p.veil)
@@ -103,7 +145,15 @@ internal fun ResultCard(headline: String, report: Any, score: Long, best: Long, 
         contentAlignment = Alignment.Center
     ) {
         Column(
-            Modifier.widthIn(max = 420.dp).graphicsLayer { translationY = (1 - entrance.value) * 28.dp.toPx() }
+            Modifier.widthIn(max = 420.dp).graphicsLayer {
+                if (lively) {
+                    val there = backOut(act.part(0f, CARD_MS))
+                    translationY = (1 - there) * 130.dp.toPx()
+                    scaleX = .82f + .18f * there
+                    scaleY = scaleX
+                    rotationZ = (1 - there) * -5f
+                } else translationY = (1 - entrance.value) * 28.dp.toPx()
+            }
                 .background(p.card, RoundedCornerShape(24.dp)).border(1.dp, p.hairline, RoundedCornerShape(24.dp))
                 .semantics { paneTitle = headline }.verticalScroll(rememberScrollState()).padding(20.dp)
         ) {
@@ -113,10 +163,21 @@ internal fun ResultCard(headline: String, report: Any, score: Long, best: Long, 
             }
             Row(Modifier.padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(grouped(score), style = if (score < 1_000_000) Type.score else Type.hero, color = p.text, maxLines = 1)
+                    val figure = if (score < 1_000_000) Type.score else Type.hero
+                    if (lively) TallyScore(score, figure, act) else Text(grouped(score), style = figure, color = p.text, maxLines = 1)
                     if (newBest) {
                         Text("NEW BEST", style = Type.key, color = p.ink, modifier = Modifier.padding(top = 6.dp)
-                            .background(p.warning, RoundedCornerShape(7.dp)).padding(horizontal = 9.dp, vertical = 5.dp))
+                            .then(if (!lively) Modifier else Modifier.graphicsLayer {
+                                // Stamped on once the score has been counted out.
+                                val t = act.part(STAMP_FROM, STAMP_MS)
+                                val size = 1 + 1.6f * (1 - backOut(t))
+                                // There or not there: anything see-through would be cut off at its own edges.
+                                alpha = if (t > 0f) 1f else 0f
+                                scaleX = size
+                                scaleY = size
+                                rotationZ = -14 * (1 - backOut(t))
+                                transformOrigin = TransformOrigin(.3f, .5f)
+                            }).background(p.warning, RoundedCornerShape(7.dp)).padding(horizontal = 9.dp, vertical = 5.dp))
                         if (best > 0) Text("Previous best ${grouped(best)}", style = Type.label, color = p.subtext,
                             modifier = Modifier.padding(top = 7.dp))
                     } else {
@@ -126,7 +187,7 @@ internal fun ResultCard(headline: String, report: Any, score: Long, best: Long, 
                 }
                 emblem()
             }
-            StatGrid(Modifier.padding(top = 18.dp), stats)
+            StatGrid(Modifier.padding(top = 18.dp), stats, act = if (lively) act else null)
             SeedChip(seedCode, onCopied, Modifier.fillMaxWidth().padding(top = 16.dp))
             KeyButton("PLAY AGAIN", onPlayAgain, Modifier.fillMaxWidth().padding(top = 14.dp), KeyTone.PRIMARY, height = 54.dp)
             Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -164,15 +225,23 @@ internal fun ModeChip(text: String, tint: Color) {
     }
 }
 
-/** Columns divided by space alone. Values carry the weight, names stay quiet. */
+/** Columns divided by space alone. Values carry the weight, names stay quiet. With an [act] they pop up one by one. */
 @Composable
-fun StatGrid(modifier: Modifier = Modifier, stats: List<Pair<String, String>>, rowGap: Int = 12, columns: Int = 3) {
+fun StatGrid(modifier: Modifier = Modifier, stats: List<Pair<String, String>>, rowGap: Int = 12, columns: Int = 3,
+    act: Animatable<Float, *>? = null) {
     val p = LocalPalette.current
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(rowGap.dp)) {
-        for (row in stats.chunked(columns)) {
+        for ((y, row) in stats.chunked(columns).withIndex()) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for ((name, value) in row) {
-                    Column(Modifier.weight(1f)) {
+                for ((x, stat) in row.withIndex()) {
+                    val (name, value) = stat
+                    Column(Modifier.weight(1f).then(if (act == null) Modifier else Modifier.graphicsLayer {
+                        val t = act.part(STATS_FROM + (y * columns + x) * 55f, 230f)
+                        alpha = if (t > 0f) 1f else 0f
+                        scaleX = backOut(t).coerceAtLeast(.02f)
+                        scaleY = scaleX
+                        transformOrigin = TransformOrigin(.2f, .5f)
+                    })) {
                         Text(value, style = Type.stat, color = p.text, maxLines = 1)
                         Text(name, style = Type.label, color = p.subtext, maxLines = 1)
                     }

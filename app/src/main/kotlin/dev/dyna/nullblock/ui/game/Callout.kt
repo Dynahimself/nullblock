@@ -64,14 +64,18 @@ internal fun BoardCallout(callout: Callout?, clock: () -> Float, centerX: Float,
                     val ease = callout.tone == CalloutTone.ZEN || juice == JuiceLevel.CALM
                     // Where the word lands by its size, it is solid almost at once.
                     val grow = (now / if (ease) 70f else 30f).coerceIn(0f, 1f)
-                    val out = ((now - callout.lifeMs + 150f) / 150f).coerceIn(0f, 1f)
+                    // In ARCADE it does not fade where it is: it flies up to the score it belongs to.
+                    val fly = juice == JuiceLevel.ARCADE && !ease
+                    val leave = if (fly) 210f else 150f
+                    val out = ((now - callout.lifeMs + leave) / leave).coerceIn(0f, 1f)
                     alpha = grow * (1 - out)
                     // Zen eases in, whatever the rest of the board does. No swing carries a word off the board.
                     val s = (if (ease) JuiceLevel.CALM else juice).arrival(now)
-                    val size = min(s * fit, board / placeable.width)
+                    val size = min(s * fit, board / placeable.width) * if (fly) 1 - .6f * out else 1f
                     scaleX = size
                     scaleY = size
-                    translationY = -out * 14.dp.toPx()
+                    rotationZ = if (ease) 0f else juice.askew(now)
+                    translationY = if (fly) -out * out * (y + placeable.height) else -out * 14.dp.toPx()
                 }
             }
         },

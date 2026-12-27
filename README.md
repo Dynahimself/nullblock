@@ -125,7 +125,7 @@ The settings preview shows how your choices work together before you return to a
 | Gem shapes | Assign six distinct silhouettes from 16 shapes. Choosing an occupied shape swaps the two assignments. Start from Classic, Cozy, Candy or Celestial presets. |
 | Block dealing | Weighted (default) or the original Random bag. Applies from your next run |
 | Controls | Three thumb lift heights, full or footprint-only drop previews or no preview, standard or compact trays |
-| Motion | Calm, Lively or Juicy animations, plus separate effect levels for each game. Passing a personal best triggers a celebration once per run. |
+| Motion | Still, Soft, Lively (default) or Arcade for all three games with one tap, played once on the settings preview. Or set the Juice level (Calm, Lively, Juicy, Arcade) and each game's effects yourself. **Arcade** is the full show: cleared tiles leap off the board, gems stream into the special they forge, found letters jump off the page, and boards make an entrance and take a bow. Reduced, minimal and off settings always win over it. Passing a personal best triggers a celebration once per run. |
 | Idle hints | Off, 8 seconds or 15 seconds. A one-time cue suggests a Crystal swap or highlights the first letter of an unfound word. Cipher keeps its Surge hints. |
 | Audio and touch | Studio, Arcade, Cozy and Retro sound packs synthesized on device, with separate sound and haptic levels |
 

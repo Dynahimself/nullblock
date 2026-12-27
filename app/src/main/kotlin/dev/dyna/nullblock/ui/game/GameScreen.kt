@@ -165,7 +165,7 @@ internal fun BestLine(best: Long, beating: Boolean, strip: @Composable () -> Uni
 }
 
 /**
- * Counts up for 220 ms after a change, then stops. A new run snaps instead of counting down. Points
+ * Counts up for a moment after a change, then stops. A new run snaps instead of counting down. Points
  * won also bounce the figure and, at its liveliest, gild it for a moment. All of that is drawing: the
  * only thing composed on the way is the number itself.
  */
@@ -189,7 +189,7 @@ internal fun RollingScore(score: Long, runId: String?) {
                 gilt.animateTo(0f, tween(juice.gildMs))
             }
         }
-        shown.animateTo(next, tween(220, easing = LinearOutSlowInEasing))
+        shown.animateTo(next, tween(HudJuice.of(level).rollMs, easing = LinearOutSlowInEasing))
     }
     // Float steps are exact to 16.7 million. Above that, only the settled value matters.
     val value by remember(shown, score) {
@@ -252,9 +252,14 @@ private fun StreakBadge(streak: Int, window: Int) {
         Modifier.graphicsLayer {
             scaleX = 1f + bounce.value
             scaleY = 1f + bounce.value
+            if (level == JuiceLevel.ARCADE) {
+                rotationZ = -18 * bounce.value
+                // It hangs at the right edge of the screen, so most of the growth goes left.
+                transformOrigin = TransformOrigin(.8f, .5f)
+            }
         }.drawWithContent {
             drawContent()
-            if (glow.value > 0f) rimLight(glow.value, p, rim, if (level == JuiceLevel.JUICY) gleam else null, wide)
+            if (glow.value > 0f) rimLight(glow.value, p, rim, if (level >= JuiceLevel.JUICY) gleam else null, wide)
         }.height(44.dp).background(ground, RoundedCornerShape(13.dp))
             .border(1.dp, if (live) p.accent.copy(alpha = .65f) else p.hairline, RoundedCornerShape(13.dp))
             .padding(horizontal = 12.dp)

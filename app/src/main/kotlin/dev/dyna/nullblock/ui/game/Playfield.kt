@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.changedToUp
@@ -45,7 +46,9 @@ import dev.dyna.nullblock.ui.theme.Palette
 import dev.dyna.nullblock.ui.theme.Type
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.math.PI
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * Board and tray share one input surface, so a piece travels between them without a seam.
@@ -77,6 +80,7 @@ fun Playfield(session: GameSession, settings: AppSettings, modifier: Modifier = 
             val size = 1f + session.fx.knock(session.fx.clockMs)
             scaleX = size
             scaleY = size
+            rotationZ = session.fx.rock(session.fx.clockMs)
             transformOrigin = TransformOrigin((geometry.wellLeft + geometry.well / 2) / this.size.width,
                 (geometry.wellTop + geometry.well / 2) / this.size.height)
         }
@@ -90,8 +94,9 @@ fun Playfield(session: GameSession, settings: AppSettings, modifier: Modifier = 
         DisposableEffect(session.active, session.engine) { onDispose { drag.clear() } }
         val trigger = session.fx.trigger
         LaunchedEffect(session.fx, trigger) { session.fx.run(trigger) }
+        LaunchedEffect(drag) { drag.sway.animate() }
 
-        Box(Modifier.fillMaxSize().playfieldInput(session, drag, { currentGeometry }, { currentLift }, 6 * density) { from, to ->
+        Box(Modifier.fillMaxSize().playfieldInput(session, drag, { currentGeometry }, { currentLift }, { juice.sway }, 6 * density) { from, to ->
             // One-shot: pick up in 120 ms, glide home in 170. The spring in the piece rides on top of either.
             scope.launch {
                 if (to > from) {
@@ -123,7 +128,7 @@ fun Playfield(session: GameSession, settings: AppSettings, modifier: Modifier = 
                 val anchor = drag.anchor
                 val piece = drag.piece
                 if (anchor >= 0 && piece != null && settings.ghostPreview != GhostPreview.OFF) {
-                    ghost(game.board, piece, anchor, settings.ghostPreview, palette, geometry, density, strokes)
+                    ghost(game.board, piece, anchor, settings.ghostPreview, palette, geometry, density, strokes, drag.sway.pulse)
                 }
             }
             Canvas(knocked) {
@@ -149,7 +154,7 @@ private fun describe(session: GameSession): String {
 }
 
 private fun Modifier.playfieldInput(session: GameSession, drag: DragController, geometry: () -> PlayfieldGeometry,
-    lifted: () -> Float, slop: Float, animate: (Float, Float) -> Job): Modifier = pointerInput(session, drag) {
+    lifted: () -> Float, lean: () -> Float, slop: Float, animate: (Float, Float) -> Job): Modifier = pointerInput(session, drag) {
     var motion: Job? = null
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
@@ -196,10 +201,12 @@ private fun Modifier.playfieldInput(session: GameSession, drag: DragController, 
                             val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
                             // A system cancel arrives as a release that is already consumed. Never drop on it.
                             if (change.isConsumed && !change.pressed) break
-                            if (drag.move(change.position.x, change.position.y, geometry(), lifted(), slop)) session.hover()
+                            if (drag.move(change.position.x, change.position.y, geometry(), lifted(), slop, lean())) session.hover()
                             change.consume()
                             if (!change.pressed) {
                                 val anchor = drag.anchor
+                                if (anchor >= 0) session.fx.letGo(geometry().columnOf(piece.def, drag.x) - anchor % 8,
+                                    geometry().rowOf(piece.def, drag.bottom(piece.def, geometry(), lifted())) - anchor / 8)
                                 placed = anchor >= 0 && session.drop(slot, anchor / 8, anchor % 8, drag.switches)
                                 break
                             }
@@ -252,7 +259,9 @@ private fun DrawScope.tray(game: GameEngine, session: GameSession, airborne: Int
     val p = art.palette
     val rotating = session.targeting == Targeting.ROTATE
     // Only a fresh deal animates the tray, so ordinary clears leave this layer alone.
-    val dealt = session.fx.dealt
+    val fx = session.fx
+    val dealt = fx.dealt
+    val thrown = fx.juice.dealMs
     val pop = if (dealt != 0 && session.fx.clockMs >= 0f) (session.fx.clockMs / 210f).coerceIn(0f, 1f) else 1f
     for (slot in 0..2) {
         val left = g.slotLeft(slot)
@@ -278,6 +287,11 @@ private fun DrawScope.tray(game: GameEngine, session: GameSession, airborne: Int
             !fits && !rotating -> .42f
             else -> 1f
         } * grown
+        if (thrown > 0f && dealt and (1 shl slot) != 0 && fx.clockMs >= 0f) {
+            thrown(piece, slot, if (slot == fx.turned) fx.clockMs else fx.clockMs - slot * thrown, slot == fx.turned,
+                if (fits) 1f else .42f, art, g)
+            continue
+        }
         with(art) {
             drawPiece(piece, g.slotCenterX(slot) - piece.def.width * art.cell * s / 2,
                 g.slotCenterY(slot) - piece.def.height * art.cell * s / 2, s, alpha)
@@ -285,9 +299,30 @@ private fun DrawScope.tray(game: GameEngine, session: GameSession, airborne: Int
     }
 }
 
+/**
+ * A piece on its way to its plate, [age] milliseconds into it: tossed up from below with a spin, a little too far and
+ * back. One that was [turned] by the player stays where it is and swings round from how it lay before.
+ */
+private fun DrawScope.thrown(piece: TrayPiece, slot: Int, age: Float, turned: Boolean, alpha: Float, art: BlockArt, g: PlayfieldGeometry) {
+    if (age <= 0f) return
+    val t = (age / FxPlaybackController.DEAL_MS).coerceAtMost(1f)
+    val there = backOut(t)
+    val rest = g.trayCell(piece.def) / art.cell
+    val s = rest * if (turned) 1f + .12f * sin(t * PI.toFloat()) else .4f + .6f * there
+    withTransform({
+        translate(g.slotCenterX(slot), g.slotCenterY(slot) + if (turned) 0f else (1 - there) * g.slotHeight * .95f)
+        rotate((1 - there) * if (turned) -90f else if (slot == 2) 26f else -26f, Offset.Zero)
+    }) {
+        with(art) {
+            drawPiece(piece, -piece.def.width * art.cell * s / 2, -piece.def.height * art.cell * s / 2, s,
+                if (turned) alpha else alpha * (t * 4).coerceAtMost(1f))
+        }
+    }
+}
+
 /** The landing footprint, plus every line that would clear. Prediction is plain bitboard math. */
 internal fun DrawScope.ghost(board: BoardView, piece: TrayPiece, anchor: Int, level: GhostPreview, p: Palette,
-    g: PlayfieldGeometry, density: Float, strokes: FieldStrokes) {
+    g: PlayfieldGeometry, density: Float, strokes: FieldStrokes, pulse: Float = 0f) {
     val footprint = piece.def.maskAt(anchor)
     val tint = p.blocks[piece.def.colorId.toInt()]
     if (level == GhostPreview.FULL) {
@@ -297,7 +332,8 @@ internal fun DrawScope.ghost(board: BoardView, piece: TrayPiece, anchor: Int, le
             if (lines.cols and (1 shl n) != 0) lineGlow(g.boardLeft + n * g.cell, g.boardTop, g.cell, g.board, tint, density, strokes)
         }
     }
-    val gap = g.cell * .05f
+    // A new place answers with a small jump of the footprint. It is the outline that jumps, never the place.
+    val gap = g.cell * (.05f - .11f * pulse * pulse)
     val side = Size(g.cell - 2 * gap, g.cell - 2 * gap)
     val corner = CornerRadius(g.cell * .19f)
     val outline = strokes.ghost
@@ -348,6 +384,14 @@ internal fun DrawScope.floating(drag: DragController, piece: TrayPiece, lifted: 
     val centerY = homeY + (drag.bottom(piece.def, g, lifted) - h / 2 - homeY) * t
     val left = centerX - w * scale / 2
     val top = centerY - h * scale / 2
+    val tilt = drag.sway.tilt * t
+    if (tilt != 0f) {
+        // It hangs from the hand, so the end near the thumb stays put and the far end lags.
+        withTransform({ rotate(tilt, Offset(centerX, centerY + h * scale / 2)) }) { carried(piece, left, top, scale, t, art, density) }
+    } else carried(piece, left, top, scale, t, art, density)
+}
+
+private fun DrawScope.carried(piece: TrayPiece, left: Float, top: Float, scale: Float, t: Float, art: BlockArt, density: Float) {
     // A flat contact shadow is enough to read as height, and costs one rect per cell.
     val drop = 7 * density * t
     val cell = art.cell * scale

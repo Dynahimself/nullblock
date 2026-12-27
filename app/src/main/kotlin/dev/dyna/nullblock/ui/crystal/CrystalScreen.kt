@@ -87,7 +87,7 @@ fun CrystalScreen(session: CrystalSession, settings: AppSettings, onGame: (Activ
 }
 
 /** How far a badge jumps, by [JuiceLevel]. */
-private val leaps = floatArrayOf(0f, .1f, .18f)
+private val leaps = floatArrayOf(0f, .1f, .18f, .2f)
 
 /**
  * One damped bounce each time [beat] climbs within a [run]: at most half a second of frames, then none.
@@ -122,6 +122,7 @@ internal fun StatusBadge(name: String, value: String, tint: Color, live: Boolean
             val scale = 1 + leaps[juice.ordinal] * leap.value
             scaleX = scale
             scaleY = scale
+            if (juice == JuiceLevel.ARCADE) rotationZ = 3.5f * leap.value
             // It hangs at the right edge of the screen, so most of the growth goes left.
             transformOrigin = TransformOrigin(.8f, .5f)
         }.height(44.dp).background(ground, RoundedCornerShape(13.dp))

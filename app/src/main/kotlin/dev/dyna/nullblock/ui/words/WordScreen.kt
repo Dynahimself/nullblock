@@ -1,5 +1,8 @@
 package dev.dyna.nullblock.ui.words
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,6 +13,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,9 +42,12 @@ import dev.dyna.nullblock.ui.*
 import dev.dyna.nullblock.ui.components.*
 import dev.dyna.nullblock.ui.crystal.StatusBadge
 import dev.dyna.nullblock.ui.game.*
+import dev.dyna.nullblock.ui.theme.LocalJuiceLevel
 import dev.dyna.nullblock.ui.theme.LocalPalette
 import dev.dyna.nullblock.ui.theme.Type
 import dev.dyna.nullblock.words.*
+import kotlin.math.PI
+import kotlin.math.sin
 
 private val notches = Notches(WordAbility.HINT_FIRST.cost, WordAbility.HINT_LETTER.cost, WordAbility.SOLAR_SWEEP.cost)
 
@@ -214,13 +221,17 @@ private fun shown(callout: Callout?, now: Float): Float {
 @Composable
 private fun FindCallout(callout: Callout, slot: Int, fx: WordFxController, touch: WordTouch) {
     val p = LocalPalette.current
+    val juice = LocalJuiceLevel.current
     val hue = p.blocks[slot]
     val ground = p.wash(hue, if (callout.big) .34f else .24f)
     val shape = RoundedCornerShape(50)
     Row(Modifier.fillMaxHeight().graphicsLayer {
         val at = fx.clockMs - callout.atMs
+        val slam = juice == JuiceLevel.ARCADE && callout.tone != CalloutTone.ZEN
         val punch = if (callout.tone == CalloutTone.ZEN) 0f else if (callout.big) .16f else .07f
-        val scale = 1 + punch * (1 - at / 170f).coerceIn(0f, 1f)
+        // The slot is one line high, so here a slam is held to a third of what it is on the board.
+        val scale = if (slam) 1 + (juice.arrival(at) - 1) * .36f else 1 + punch * (1 - at / 170f).coerceIn(0f, 1f)
+        rotationZ = if (slam) juice.askew(at) * .45f else 0f
         alpha = if (touch.anchor >= 0) 0f else shown(callout, fx.clockMs)
         scaleX = scale
         scaleY = scale
@@ -265,6 +276,15 @@ private fun Modifier.struck(tint: Color): Modifier = drawWithContent {
     drawLine(tint, Offset(-2.dp.toPx(), y), Offset(size.width + 2.dp.toPx(), y), 1.5.dp.toPx(), alpha = .75f)
 }
 
+/** The same line as it is drawn, from the first letter to the last. It waits for the pill on the board to shut. */
+private fun Modifier.striking(tint: Color, drawn: Animatable<Float, *>): Modifier = drawWithContent {
+    drawContent()
+    val y = size.height * .52f
+    val from = -2.dp.toPx()
+    val far = drawn.value
+    if (far > 0f) drawLine(tint, Offset(from, y), Offset(from + (size.width - 2 * from) * far, y), 1.5.dp.toPx() * (2 - far), alpha = .75f)
+}
+
 /** Every target by name. Taller phones give the rows more air. */
 @Composable
 private fun WordBank(session: WordSession, modifier: Modifier) {
@@ -278,7 +298,7 @@ private fun WordBank(session: WordSession, modifier: Modifier) {
             for (y in 0 until rows) Row(Modifier.fillMaxWidth().height(row)) {
                 for (x in 0 until COLUMNS) {
                     val i = y * COLUMNS + x
-                    if (i < words.size) BankWord(words[i].text, engine.slot(i), Modifier.weight(1f).fillMaxHeight())
+                    if (i < words.size) BankWord(words[i].text, engine.slot(i), session.juice == JuiceLevel.ARCADE, Modifier.weight(1f).fillMaxHeight())
                     else Spacer(Modifier.weight(1f))
                 }
             }
@@ -287,14 +307,23 @@ private fun WordBank(session: WordSession, modifier: Modifier) {
 }
 
 @Composable
-private fun BankWord(word: String, slot: Int, modifier: Modifier) {
+private fun BankWord(word: String, slot: Int, lively: Boolean, modifier: Modifier) {
     val p = LocalPalette.current
     val found = slot >= 0
+    // One that was found before it got here has its line already.
+    val drawn = remember(word) { Animatable(if (found) 1f else 0f) }
+    LaunchedEffect(drawn, found) {
+        if (found && lively && drawn.value < 1f) drawn.animateTo(1f, tween(300, 190, FastOutSlowInEasing)) else drawn.snapTo(if (found) 1f else 0f)
+    }
     Row(modifier.clearAndSetSemantics { contentDescription = if (found) "$word, found" else word },
         Arrangement.spacedBy(7.dp), Alignment.CenterVertically) {
-        BankDot(slot)
+        Box(if (!lively) Modifier else Modifier.graphicsLayer {
+            val pop = 1 + 1.1f * sin(drawn.value * PI.toFloat())
+            scaleX = pop
+            scaleY = pop
+        }) { BankDot(slot) }
         Text(word, style = Type.key, color = if (found) p.faint else p.text, maxLines = 1, softWrap = false,
-            modifier = if (found) Modifier.struck(p.blocks[slot]) else Modifier)
+            modifier = if (!found) Modifier else if (lively) Modifier.striking(p.blocks[slot], drawn) else Modifier.struck(p.blocks[slot]))
     }
 }
 

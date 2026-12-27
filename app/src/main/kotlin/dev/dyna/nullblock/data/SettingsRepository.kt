@@ -27,7 +27,8 @@ enum class WordTileStyle { CLEAN_INK, SOFT_TILES, WOOD_TILES, CANDY_CAPS }
 /** The floor of the board, in every game. */
 enum class BoardSurface { RECESSED, CHECKER, SOFT_GLOW }
 enum class SoundPack { STUDIO, ARCADE, COZY, RETRO }
-enum class JuiceLevel { CALM, LIVELY, JUICY }
+/** How much everything moves. Up to JUICY things spring where they stand. In ARCADE they leap, tumble and fly as well. */
+enum class JuiceLevel { CALM, LIVELY, JUICY, ARCADE }
 /** How long Crystal or Words (except Cipher) waits before showing a one-shot idle hint. */
 enum class SwapHint { OFF, FAST_8S, CALM_15S }
 enum class FxIntensity { FULL, REDUCED, MINIMAL }

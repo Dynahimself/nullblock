@@ -17,12 +17,14 @@ import dev.dyna.nullblock.engine.BoardView
 import dev.dyna.nullblock.engine.Lines
 import dev.dyna.nullblock.engine.SpecialTileType
 import dev.dyna.nullblock.engine.TrayPiece
+import dev.dyna.nullblock.flux.Ability
 import dev.dyna.nullblock.flux.FxEvent
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /** Fixed-capacity particle storage. Positions and speeds are in board cells. */
 internal class ParticlePool {
@@ -146,9 +148,9 @@ internal class ParticlePool {
 }
 
 /**
- * Turns one finished engine action into at most [MAX_MS] of choreography. Only three things last longer:
- * the slow breath of Zen Relief, a JUICY clear and the one new best a run can have. The board already
- * holds the result: this replays what left it. All storage is allocated up front, one [run] loop
+ * Turns one finished engine action into at most [MAX_MS] of choreography. Only a few things last longer: the
+ * slow breath of Zen Relief, a JUICY or ARCADE clear, the curtains of ARCADE and the one new best a run can have. The
+ * board already holds the result: this replays what left it. All storage is allocated up front, one [run] loop
  * drives every effect, and the loop returns as soon as the last one ends, after which nothing
  * requests a frame until the next action.
  */
@@ -200,6 +202,28 @@ class FxPlaybackController(private val feedback: GameFeedback) {
     /** How hard the board is knocked, as a share of its size. */
     internal var punch = 0f
         private set
+    /** The way a clear rocks the board: towards the side it happened on. */
+    private var lean = 0f
+    /** Tiles thrown off the board, from this move and from the one before it. */
+    internal val toss = TileToss()
+    /** How far each tile beside a landing is shoved, in cells, and when the shove reaches it. */
+    internal val shoveX = FloatArray(64)
+    internal val shoveY = FloatArray(64)
+    internal val shoveAt = FloatArray(64)
+    private var standing = 0uL
+    /** Where the piece was let go, in cells from where it lands. */
+    private var thrownX = 0f
+    private var thrownY = 0f
+    private var carriedX = 0f
+    private var carriedY = 0f
+    /** The tray slot whose piece has just been turned on its plate, or -1. */
+    internal var turned = -1
+        private set
+    /** When the board starts to take its bow, or -1. The rise at the start of a run is its twin. */
+    internal var bowAt = -1f
+        private set
+    internal var rising = false
+        private set
     /** Cells and lines that dissolve calmly instead of bursting. */
     internal var relief = 0uL
         private set
@@ -223,8 +247,10 @@ class FxPlaybackController(private val feedback: GameFeedback) {
     private var startNanos = 0L
     private var lastNanos = 0L
 
-    /** Call before the engine mutates. */
+    /** Call before the engine mutates. Tiles already in the air stay there. */
     fun capture(board: BoardView) {
+        toss.rebase(max(0f, clockMs))
+        standing = board.mask.bits
         for (i in 0..63) {
             colors[i] = board.colorId(i)
             types[i] = board.special(i)
@@ -241,7 +267,23 @@ class FxPlaybackController(private val feedback: GameFeedback) {
             armor[i] = if (types[i] == SpecialTileType.ARMOR) 2 else 0
         }
         landed = piece.def.placementMask(row, col)
+        standing = standing or landed
         origin = (row + (piece.def.height - 1) / 2) * 8 + col + (piece.def.width - 1) / 2
+    }
+
+    /** The hand lets go [dx], [dy] cells from where the piece is about to land. Call before the drop. */
+    fun letGo(dx: Float, dy: Float) {
+        carriedX = dx.coerceIn(-1.5f, 1.5f)
+        carriedY = dy.coerceIn(-1.5f, 1.5f)
+    }
+
+    /** What is left of the way from the hand to the board at [now], in cells. */
+    internal fun glideX(now: Float) = thrownX * away(now)
+    internal fun glideY(now: Float) = thrownY * away(now)
+    private fun away(now: Float): Float {
+        if (now >= juice.glideMs) return 0f
+        val left = 1 - now / juice.glideMs
+        return left * left
     }
 
     /**
@@ -258,6 +300,11 @@ class FxPlaybackController(private val feedback: GameFeedback) {
         val rich = level != FxIntensity.MINIMAL
         lines = cleared
         dealt = newSlots
+        thrownX = if (juice.glideMs > 0f) carriedX else 0f
+        thrownY = if (juice.glideMs > 0f) carriedY else 0f
+        carriedX = 0f
+        carriedY = 0f
+        if (juice.toss == 0f) toss.clear()
         var last = 0
         for (i in events.indices) last = max(last, events[i].wave)
         val step = if (last == 0) 0f else min(95f, 300f / last)
@@ -290,6 +337,8 @@ class FxPlaybackController(private val feedback: GameFeedback) {
                     cue(at, Sfx.PRISM_LASER, Haptic.COMBO)
                 }
                 is FxEvent.ArmorCrack -> {
+                    // Whoever draws this tile while it is jolted draws what is left of it.
+                    armor[e.cell] = 1
                     mark(MARK_CRACK, e.cell, at)
                     cue(at + 20f, Sfx.ARMOR_CRACK, null)
                 }
@@ -303,6 +352,7 @@ class FxPlaybackController(private val feedback: GameFeedback) {
                 }
                 is FxEvent.AbilityUsed -> {
                     purged = e.cells
+                    if (e.ability == Ability.ROTATE && juice.dealMs > 0f) turned = e.slot
                     cue(0f, Sfx.ABILITY_USE, Haptic.CLEAR)
                 }
                 is FxEvent.PerfectClear -> perfectAt = at + 40f
@@ -321,8 +371,13 @@ class FxPlaybackController(private val feedback: GameFeedback) {
 
         val blasts = (0 until marks).count { markKind[it] == MARK_NOVA || markKind[it] == MARK_PRISM }
         val force = cleared.count + blasts + if (perfect) 2 else 0
-        punch = if (force == 0) 0f else juice.punch * min(2f, .7f + .3f * force)
+        // Where tiles fly, a streak is felt as well: every step of it hits a little harder.
+        val heat = if (juice.toss > 0f && force > 0) .12f * min(5, max(0, streak - 1)) else 0f
+        punch = if (force == 0) 0f else juice.punch * min(2f, .7f + .3f * force + heat)
+        lean = if (origin % 8 < 4) -1f else 1f
         settling = if (juice.landMs > 0f) (landed and removed.inv()).toLong() else 0L
+        if (juice.shove > 0f && landed != 0uL) settling = settling or shove(standing and removed.inv() and landed.inv()).toLong()
+        if (juice.toss > 0f) launch(removed and relief.inv())
 
         if (rich) {
             val limit = if (level == FxIntensity.FULL) juice.particles else juice.particles / 3
@@ -359,10 +414,95 @@ class FxPlaybackController(private val feedback: GameFeedback) {
             newSlots != 0 -> 230f
             else -> max(170f, juice.landMs + 5f)
         }
+        if (newSlots != 0 && juice.dealMs > 0f) durationMs = max(durationMs, 2 * juice.dealMs + DEAL_MS)
+        durationMs = max(durationMs, toss.untilMs)
+        if (over && juice.curtain) bow(if (newBest) durationMs - 200f else BOW_MS_AFTER)
         // Position zero is drawn and heard at once, not a frame after the finger lifts.
         clockMs = 0f
         trigger++
         fire()
+    }
+
+    /**
+     * The curtain rises on a run: the tiles it already has stand up one after another, a light crosses the floor
+     * and the tray is dealt. The board takes a drop from the first frame on. Only where the player asked for all of it.
+     */
+    fun rise(board: BoardView, level: FxIntensity, juiceLevel: JuiceLevel) {
+        if (!BlockJuice.of(juiceLevel, level).curtain) return
+        capture(board)
+        toss.clear()
+        intensity = level
+        juice = BlockJuice.of(juiceLevel, level)
+        rising = true
+        settling = standing.toLong()
+        dealt = 7
+        durationMs = RISE_MS
+        clockMs = 0f
+        trigger++
+    }
+
+    /** The run ended without a move: by the clock, or because the player had enough. */
+    fun fall(board: BoardView, level: FxIntensity, juiceLevel: JuiceLevel) {
+        if (!BlockJuice.of(juiceLevel, level).curtain) return
+        capture(board)
+        intensity = level
+        juice = BlockJuice.of(juiceLevel, level)
+        durationMs = toss.untilMs
+        bow(0f)
+        clockMs = 0f
+        trigger++
+    }
+
+    /** From [at] on every tile that is left hops once, row after row from the bottom up. */
+    private fun bow(at: Float) {
+        bowAt = at
+        durationMs = max(durationMs, at + BOW_MS)
+    }
+
+    /** How long the results wait for this playback, beyond the moment they always leave the board. */
+    val encoreMs get() = if (clockMs < 0f) 0 else if (bowAt >= 0f) (durationMs - 420f).toInt().coerceAtLeast(0) else if (bestAt >= 0f) durationMs.toInt() else 0
+
+    /** Sends every tile in [cells] flying as its wave reaches it: away from the nearest blast, or from the piece. */
+    private fun launch(cells: ULong) {
+        for (i in 0..63) {
+            if ((cells shr i) and 1uL == 0uL) continue
+            var from = origin
+            var near = Float.MAX_VALUE
+            for (m in 0 until marks) if (markKind[m] == MARK_NOVA || markKind[m] == MARK_PRISM) {
+                val far = distance(i, markCell[m])
+                if (far < near) {
+                    near = far
+                    from = markCell[m]
+                }
+            }
+            toss.add(i, colors[i], types[i], armor[i], from % 8, from / 8, vanishAt[i], juice.toss)
+        }
+    }
+
+    /** The jolt of a landing, out to two cells from the piece. Returns which of [cells] feel it. */
+    private fun shove(cells: ULong): ULong {
+        var felt = 0uL
+        for (i in 0..63) {
+            if ((cells shr i) and 1uL == 0uL) continue
+            var near = 9f
+            var hit = i
+            for (j in 0..63) if ((landed shr j) and 1uL != 0uL) {
+                val dx = (i % 8 - j % 8).toFloat()
+                val dy = (i / 8 - j / 8).toFloat()
+                val far = sqrt(dx * dx + dy * dy)
+                if (far < near) {
+                    near = far
+                    hit = j
+                }
+            }
+            if (near > 2.3f) continue
+            val strength = juice.shove / (near * near)
+            shoveX[i] = (i % 8 - hit % 8) / near * strength
+            shoveY[i] = (i / 8 - hit / 8) / near * strength
+            shoveAt[i] = 26f * (near - 1)
+            felt = felt or (1uL shl i)
+        }
+        return felt
     }
 
     /** Suspends for exactly one playback. A later trigger may already own the storage on exit. */
@@ -380,7 +520,8 @@ class FxPlaybackController(private val feedback: GameFeedback) {
                 val elapsed = min((now - startNanos) / 1e6f, durationMs)
                 particles.step(elapsed, (now - lastNanos) / 1e6f)
                 lastNanos = now
-                if (settling != 0L && elapsed >= juice.landMs) settling = 0L
+                if (bowAt >= 0f && elapsed >= bowAt) settling = (standing and removed.inv()).toLong()
+                else if (settling != 0L && !rising && elapsed >= juice.landMs) settling = 0L
                 clockMs = elapsed
             }
         }
@@ -394,6 +535,7 @@ class FxPlaybackController(private val feedback: GameFeedback) {
         } finally {
             if (mine == trigger) {
                 reset()
+                toss.clear()
                 clockMs = -1f
             }
         }
@@ -407,6 +549,9 @@ class FxPlaybackController(private val feedback: GameFeedback) {
         // The running loop finds that it no longer owns the storage, and leaves without touching it.
         trigger++
         reset()
+        toss.clear()
+        carriedX = 0f
+        carriedY = 0f
         clockMs = -1f
     }
 
@@ -423,6 +568,11 @@ class FxPlaybackController(private val feedback: GameFeedback) {
         perfectAt = -1f
         bestAt = -1f
         punch = 0f
+        thrownX = 0f
+        thrownY = 0f
+        turned = -1
+        bowAt = -1f
+        rising = false
         settling = 0L
         relief = 0uL
         reliefLines = Lines(0)
@@ -434,6 +584,10 @@ class FxPlaybackController(private val feedback: GameFeedback) {
 
     /** How much larger the board is than itself at [now], as a share. Zero at rest. */
     internal fun knock(now: Float) = if (punch == 0f) 0f else punch * BlockJuice.knock(now - PUNCH_AT)
+
+    /** How far the board is rocked at [now], in degrees. Zero at rest, and always below ARCADE. */
+    internal fun rock(now: Float) =
+        if (punch == 0f || juice.rock == 0f) 0f else lean * juice.rock * punch / juice.punch * BlockJuice.knock(now - PUNCH_AT)
 
     /** The first wave that reaches a removed cell, plus travel time from that wave's source. */
     private fun arrival(cell: Int, cleared: Lines, events: List<FxEvent>, step: Float): Float {
@@ -560,6 +714,12 @@ class FxPlaybackController(private val feedback: GameFeedback) {
     companion object {
         const val MAX_MS = 550f
         const val RELIEF_MS = 980f
+        /** The rise at the start of a run, and the bow at its end, which waits until the last piece has been seen to land. */
+        internal const val RISE_MS = 560f
+        internal const val BOW_MS = 620f
+        private const val BOW_MS_AFTER = 300f
+        /** One piece on its way to the tray. */
+        internal const val DEAL_MS = 320f
         internal const val DISSOLVE_MS = 430f
         internal const val SWEEP_MS = 17f
         /** The board is hit as the first tiles go. */

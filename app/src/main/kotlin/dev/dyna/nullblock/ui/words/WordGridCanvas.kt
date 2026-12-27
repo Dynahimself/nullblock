@@ -232,7 +232,7 @@ private fun DrawScope.closing(fx: WordFxController, now: Float, art: WordArt, g:
 }
 
 internal fun DrawScope.solvedMarks(solved: WordPuzzle, fx: WordFxController, now: Float, art: WordArt, g: WordGeometry) {
-    val alpha = 1 - unit(now, fx.clearedAt, fx.tier.fade * .7f)
+    val alpha = 1 - unit(now, fx.clearedAt, fx.fadeMs * .7f)
     if (alpha <= 0f) return
     for (i in solved.words.indices) {
         val path = solved.words[i].path

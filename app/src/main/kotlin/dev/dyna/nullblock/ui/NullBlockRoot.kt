@@ -4,6 +4,9 @@ import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
@@ -14,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
@@ -36,9 +40,11 @@ import dev.dyna.nullblock.ui.crystal.CrystalScreen
 import dev.dyna.nullblock.ui.game.FairnessPage
 import dev.dyna.nullblock.ui.game.GameOverCard
 import dev.dyna.nullblock.ui.game.GameScreen
+import dev.dyna.nullblock.ui.game.Kick
 import dev.dyna.nullblock.ui.game.LocalRunId
 import dev.dyna.nullblock.ui.game.NewRunSheet
 import dev.dyna.nullblock.ui.game.RESULTS_DELAY_MS
+import dev.dyna.nullblock.ui.game.Strike
 import dev.dyna.nullblock.ui.settings.SettingsScreen
 import dev.dyna.nullblock.ui.stats.CrystalLabState
 import dev.dyna.nullblock.ui.stats.CrystalLabView
@@ -50,6 +56,7 @@ import dev.dyna.nullblock.ui.stats.TelemetryLab
 import dev.dyna.nullblock.ui.stats.WordLabState
 import dev.dyna.nullblock.ui.stats.WordLabView
 import dev.dyna.nullblock.ui.stats.WordTelemetryLab
+import dev.dyna.nullblock.ui.theme.LocalJuiceLevel
 import dev.dyna.nullblock.ui.theme.LocalPalette
 import dev.dyna.nullblock.ui.theme.NullBlockTheme
 import dev.dyna.nullblock.ui.theme.Type
@@ -120,7 +127,7 @@ fun NullBlockRoot(graph: AppGraph, initialTab: Tab = Tab.PLAY, lab: LabState = r
                         tab = it
                     }
                 }, if (tab == Tab.PLAY) Dp.Unspecified else 780.dp) {
-                    val page = Modifier
+                    val page = Modifier.turned(tab, game)
                     val seeds = { open(OpenSheet.FAIRNESS) }
                     val fresh = { open(OpenSheet.NEW_RUN) }
                     when (tab) {
@@ -246,7 +253,7 @@ private fun Results(graph: AppGraph, game: ActiveGame, onInspect: (String) -> Un
         val session = graph.session
         val report = session.report ?: return
         val delay = resultsDelay(report, session.resultsHidden) {
-            if (session.fx.bestAt >= 0f && session.fx.clockMs >= 0f) session.fx.durationMs.toInt() else 0
+            session.fx.encoreMs
         } ?: return
         GameOverCard(report, session::playAgain, { session.replay(report.info) }, { onInspect(report.info.runId) },
             { session.resultsHidden = true }, { session.notice = "Seed copied" }, delay)
@@ -297,13 +304,53 @@ private fun TabBar(selected: Tab, onSelect: (Tab) -> Unit) {
     }
 }
 
+private val tabHop = Kick(.34f, .42f, 640f)
+
 @Composable
 private fun TabKey(tab: Tab, on: Boolean, onSelect: (Tab) -> Unit, modifier: Modifier) {
     val p = LocalPalette.current
+    val lively = LocalJuiceLevel.current == JuiceLevel.ARCADE
+    val hop = remember { Strike() }
+    val was = remember { booleanArrayOf(on) }
+    LaunchedEffect(on) {
+        val chosen = on && !was[0]
+        was[0] = on
+        if (chosen && lively) hop.hit(tabHop)
+    }
     Column(modifier.selectable(on, role = Role.Tab) { onSelect(tab) },
         Arrangement.spacedBy(4.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
-        GlyphIcon(tab.glyph, if (on) p.accent else p.subtext, side = 20.dp)
+        Box(if (!lively) Modifier else Modifier.graphicsLayer {
+            scaleX = 1 + hop.value
+            scaleY = 1 + hop.value
+            translationY = -hop.value * 12.dp.toPx()
+        }) { GlyphIcon(tab.glyph, if (on) p.accent else p.subtext, side = 20.dp) }
         Text(tab.name, style = Type.tiny, color = if (on) p.text else p.subtext)
+    }
+}
+
+/**
+ * In ARCADE a page swings in from the side its tab lies on, and a game from the side of its name. It takes a finger all
+ * the while, and nothing is composed for it. Everywhere else pages change at once.
+ */
+@Composable
+private fun Modifier.turned(tab: Tab, game: ActiveGame): Modifier {
+    val lively = LocalJuiceLevel.current == JuiceLevel.ARCADE
+    val place = tab.ordinal * ActiveGame.entries.size + if (tab == Tab.PLAY) game.ordinal else 0
+    val before = remember { intArrayOf(place, 0) }
+    // Decided while composing, so that the new page is never seen in its place before it swings in.
+    val turn = remember(place) {
+        before[1] = place.compareTo(before[0])
+        before[0] = place
+        Animatable(if (lively && before[1] != 0) 0f else 1f)
+    }
+    LaunchedEffect(turn) { if (turn.value < 1f) turn.animateTo(1f, tween(300, easing = LinearOutSlowInEasing)) }
+    if (!lively) return this
+    return graphicsLayer {
+        val left = 1 - turn.value
+        translationX = before[1] * left * 72.dp.toPx()
+        alpha = 1 - left * left
+        scaleX = 1 - .05f * left
+        scaleY = scaleX
     }
 }
 

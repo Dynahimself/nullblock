@@ -65,15 +65,15 @@ class WordFxTest {
         assertEquals(what, 0f, shake(clockMs, true) + shake(clockMs, false))
     }
 
-    private fun WordFxController.show(density: WordFxDensity, game: WordEngine, act: WordEngine.() -> Unit) {
+    private fun WordFxController.show(density: WordFxDensity, game: WordEngine, juice: JuiceLevel = JuiceLevel.LIVELY, act: WordEngine.() -> Unit) {
         capture(game)
         game.act()
-        play(density, game.events, game.info.mode == WordMode.ZEN)
+        play(density, game.events, game.info.mode == WordMode.ZEN, juice)
     }
 
     @Test fun everyPlaybackEndsAtRestInEveryModeAndDensity() {
-        for (density in WordFxDensity.entries) for (mode in WordMode.entries) {
-            val what = "$density $mode"
+        for (juice in listOf(JuiceLevel.LIVELY, JuiceLevel.ARCADE)) for (density in WordFxDensity.entries) for (mode in WordMode.entries) {
+            val what = "$juice $density $mode"
             val game = WordEngine(wordInfo(mode, WordCategory.NATURE, 31L + density.ordinal))
             val random = Random(density.ordinal * 7 + mode.ordinal)
             val fx = WordFxController(feedback)
@@ -85,18 +85,18 @@ class WordFxTest {
                 val streak = game.streak
                 when {
                     ability != null -> {
-                        fx.show(density, game) { assertTrue(use(ability)) }
+                        fx.show(density, game, juice) { assertTrue(use(ability)) }
                         fx.tour(120)
                         assertEquals(what, listOf(Sfx.WORD_HINT), feedback.sounds)
                     }
                     random.nextInt(4) == 0 -> {
-                        fx.show(density, game) { assertEquals(WordSwipe.MISS, miss(4)) }
+                        fx.show(density, game, juice) { assertEquals(WordSwipe.MISS, miss(4)) }
                         fx.tour(120)
                         assertEquals(what, listOf(Sfx.WORD_INVALID), feedback.sounds)
                     }
                     else -> {
                         val wave = game.wave
-                        fx.show(density, game) { find(open().random(random), random.nextBoolean()) }
+                        fx.show(density, game, juice) { find(open().random(random), random.nextBoolean()) }
                         fx.tour(120)
                         val rises = Sfx.wordFind(if (mode == WordMode.ZEN) 0 else if (game.lastFind.assisted) streak else streak + 1)
                         assertEquals(what, rises, feedback.sounds.first())
@@ -108,6 +108,29 @@ class WordFxTest {
                 }
                 fx.assertAtRest(what)
             }
+        }
+    }
+
+    @Test fun theCurtainComesAndGoesInSilence() {
+        for (juice in JuiceLevel.entries) for (density in WordFxDensity.entries) {
+            val what = "$juice $density"
+            val shown = juice == JuiceLevel.ARCADE && density != WordFxDensity.OFF
+            val fx = WordFxController(feedback)
+            feedback.sounds.clear()
+            fx.arrive(density, juice)
+            assertEquals(what, shown, fx.durationMs > 0f)
+            if (shown) assertTrue("$what: ${fx.durationMs} ms", fx.durationMs in 200f..560f)
+            if (shown) fx.tour()
+            fx.assertAtRest(what)
+            // A finger on the page puts every letter in its place at once.
+            fx.arrive(density, juice)
+            fx.land()
+            fx.assertAtRest(what)
+            fx.bow(density, juice)
+            assertEquals(what, shown, fx.durationMs > 0f)
+            if (shown) fx.tour()
+            fx.assertAtRest(what)
+            assertEquals(what, emptyList<Sfx>(), feedback.sounds)
         }
     }
 

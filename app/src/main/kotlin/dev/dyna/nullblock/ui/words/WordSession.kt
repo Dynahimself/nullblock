@@ -157,6 +157,7 @@ class WordSession(
         aim = -1
         stopFx()
         watch(telemetry.checkpoint(game))
+        if (active) fx.bow(settings.value.wordFx, settings.value.juice)
         // Leaving a Zen run is a choice, not a defeat, so it does not sound like one.
         val chosen = game.info.mode == WordMode.ZEN
         feedback.play(if (chosen) Sfx.ZEN_RELIEF else Sfx.GAME_OVER)
@@ -256,6 +257,11 @@ class WordSession(
         memory.mode = game.info.mode
         restartClock()
         refresh()
+        // Only a board that is on screen makes an entrance.
+        if (active && !game.isOver) {
+            fx.arrive(settings.value.wordFx, settings.value.juice)
+            awaitIdle()
+        }
     }
 
     // Swipes

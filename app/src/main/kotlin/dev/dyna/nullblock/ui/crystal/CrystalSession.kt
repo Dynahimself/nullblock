@@ -150,6 +150,7 @@ class CrystalSession(
         aim = CrystalAim.NONE
         fx.dropRecord()
         watch(telemetry.checkpoint(game))
+        if (active) fx.bow(game.board, settings.value.crystalFx, settings.value.juice)
         // Leaving a Zen run is a choice, not a defeat, so it does not sound like one.
         val chosen = game.info.mode == CrystalMode.ZEN
         feedback.play(if (chosen) Sfx.ZEN_RELIEF else Sfx.GAME_OVER)
@@ -243,6 +244,12 @@ class CrystalSession(
         memory.mode = game.info.mode
         restartClock()
         refresh()
+        // Only a board that is on screen makes an entrance. It takes no swap until it has landed, and BLITZ sells no seconds.
+        if (active && !game.isOver && game.info.mode != CrystalMode.BLITZ) {
+            fx.arrive(game.board, settings.value.crystalFx, settings.value.juice)
+            settleClock()
+            awaitIdle()
+        }
     }
 
     // Moves

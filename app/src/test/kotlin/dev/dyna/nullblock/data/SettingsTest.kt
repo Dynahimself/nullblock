@@ -2,6 +2,7 @@ package dev.dyna.nullblock.data
 
 import android.content.Context
 import dev.dyna.nullblock.engine.BlockDealing
+import dev.dyna.nullblock.ui.settings.MotionPreset
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -64,6 +65,37 @@ class SettingsTest {
         roundTrips("juice", JuiceLevel.entries, { s, v -> s.copy(juice = v) }) { it.juice }
         roundTrips("swap_hint", SwapHint.entries, { s, v -> s.copy(swapHint = v) }) { it.swapHint }
         roundTrips("dealing", BlockDealing.entries, { s, v -> s.copy(dealing = v) }) { it.dealing }
+    }
+
+    /** What a player of 4.2 has on the phone. The new level and the presets are offers, and take nothing over. */
+    @Test fun anUpdateKeepsEveryDialWhereItWas() {
+        val old = listOf(
+            Triple("CALM", "MINIMAL", "OFF") to MotionPreset.STILL,
+            Triple("LIVELY", "FULL", "RICH") to MotionPreset.LIVELY,
+            Triple("JUICY", "FULL", "HYPER") to null,
+            Triple("CALM", "FULL", "RICH") to null)
+        for ((dials, preset) in old) {
+            prefs.edit().clear().putString("juice", dials.first).putString("fx", dials.second).putString("crystal_fx", dials.third)
+                .putString("word_fx", dials.third).commit()
+            with(reopened()) {
+                assertEquals(listOf(dials.first, dials.second, dials.third, dials.third), listOf(juice.name, fxIntensity.name, crystalFx.name, wordFx.name))
+                assertEquals("$dials", preset, MotionPreset.of(this))
+            }
+        }
+        assertEquals("nothing saved is nothing changed", MotionPreset.LIVELY, MotionPreset.of(AppSettings()))
+    }
+
+    @Test fun aPresetTurnsItsFourDialsAndNoOther() {
+        val mine = AppSettings(theme = AppTheme.NORD_SLATE, swapHint = SwapHint.CALM_15S, soundPack = SoundPack.COZY, blockStyle = BlockStyle.NEON_WIRE)
+        for (preset in MotionPreset.entries) {
+            val s = preset.on(mine)
+            assertEquals(preset, MotionPreset.of(s))
+            assertEquals(mine, s.copy(juice = mine.juice, fxIntensity = mine.fxIntensity, crystalFx = mine.crystalFx, wordFx = mine.wordFx))
+            SettingsRepository(context).update { s }
+            assertEquals("$preset survives the process", s, reopened())
+            assertNull("$preset, one dial off", MotionPreset.of(s.copy(juice = JuiceLevel.JUICY)))
+        }
+        assertEquals(listOf("CALM", "LIVELY", "JUICY", "ARCADE"), JuiceLevel.entries.map { it.name })
     }
 
     @Test fun oneBrokenKeyLeavesTheRestAlone() {
