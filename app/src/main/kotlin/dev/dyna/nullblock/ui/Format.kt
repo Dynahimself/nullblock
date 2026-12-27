@@ -1,5 +1,6 @@
 package dev.dyna.nullblock.ui
 
+import dev.dyna.nullblock.engine.BlockDealing
 import dev.dyna.nullblock.engine.GameMode
 import java.time.Instant
 import java.time.LocalDate
@@ -63,6 +64,10 @@ fun countdown(ms: Long): String {
 val playableModes: List<GameMode> = GameMode.entries
 
 val GameMode.label: String get() = if (this == GameMode.PURE_DAILY) "DAILY" else name
+val BlockDealing.label: String get() = when (this) {
+    BlockDealing.WEIGHTED -> "Weighted"
+    BlockDealing.RANDOM -> "Random"
+}
 
 /** Catalog IDs are width by height, e.g. LINE_1x4 becomes "Line 1×4". */
 fun pieceLabel(id: String): String {

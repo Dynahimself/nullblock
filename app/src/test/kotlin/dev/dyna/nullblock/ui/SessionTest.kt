@@ -9,6 +9,7 @@ import dev.dyna.nullblock.data.JuiceLevel
 import dev.dyna.nullblock.data.SnapshotCodec
 import dev.dyna.nullblock.engine.*
 import dev.dyna.nullblock.flux.Axis
+import dev.dyna.nullblock.telemetry.MoveTiming
 import dev.dyna.nullblock.telemetry.RunPostMortem
 import dev.dyna.nullblock.ui.game.ModeMemory
 import dev.dyna.nullblock.ui.game.Targeting
@@ -121,6 +122,70 @@ class SessionTest : GraphTest() {
         g.settle()
         assertEquals(1L, runBlocking { g.telemetry.flush(); g.telemetry.overview().totalRuns })
         assertNull(g.session.notice)
+    }
+
+    @Test fun theDealingSettingGovernsTheNextRunOnly() {
+        val g = graph("dealing")
+        fun run() = g.session.engine!!
+        fun deal() = (0..2).map { run().piece(it) }
+        assertEquals(BlockDealing.WEIGHTED, run().info.dealing)
+        val weighted = run().info
+        val opening = deal()
+        g.move()
+        val board = SnapshotCodec.encode(run().snapshot())
+        g.settings.update { it.copy(dealing = BlockDealing.RANDOM) }
+        assertEquals("the board in play is not touched", board, SnapshotCodec.encode(run().snapshot()))
+        g.session.switchMode(GameMode.ZEN)
+        g.settle()
+        assertEquals("a mode opened for the first time follows the setting", BlockDealing.RANDOM, run().info.dealing)
+        g.session.switchMode(GameMode.PURE)
+        g.settle()
+        assertEquals("and a saved one keeps its deal", board, SnapshotCodec.encode(run().snapshot()))
+        g.session.playAgain()
+        g.settle()
+        assertEquals(BlockDealing.RANDOM, run().info.dealing)
+        // A replay is the same challenge, whatever the setting says now.
+        val logged = runBlocking { g.telemetry.flush(); g.telemetry.runs().single() }
+        assertEquals(weighted.seedCode, logged.seedCode)
+        for (replay in listOf({ g.session.replay(logged) }, { g.session.replay(weighted) })) {
+            replay()
+            g.settle()
+            assertEquals(weighted.seedCode, run().info.seedCode)
+            assertEquals(opening, deal())
+        }
+        for (dealing in BlockDealing.entries) {
+            g.settings.update { it.copy(dealing = dealing) }
+            assertEquals(dealing, g.session.fresh(GameMode.BLITZ).dealing)
+            assertEquals("one Daily for everyone", RunInfo.daily(java.time.LocalDate.now()).seedCode, g.session.fresh(GameMode.PURE_DAILY).seedCode)
+        }
+        assertNull(g.session.notice)
+    }
+
+    @Test fun aRunFromBeforeTheUpdateIsFinishedUnderItsOwnRules() {
+        val golden = javaClass.getResource("/block-ruleset-1.txt")!!.readText().lines()
+        val g = testGraph("upgrade", feedback) { now }
+        val old = golden.filter { it.startsWith("SAVE ") }.map { it.drop(5) }.first { "\"PURE\"" in it }
+        val later = golden.filter { it.startsWith("LATER ") }.map { it.drop(6) }.first { "\"PURE\"" in it }
+        val saved = SnapshotCodec.decode(old)
+        val game = GameEngine(saved.info)
+        g.telemetry.checkpoint(game)
+        repeat(saved.totals.moves) {
+            game.advanceActiveTime(400)
+            check(play(game))
+            g.telemetry.recordMove(game, MoveTiming(300, 100, 0))
+        }
+        // The very text v4.0.1 wrote. Android orders JSON keys its own way, so what follows compares the content.
+        runBlocking { g.telemetry.read { execSQL("UPDATE saved_sessions SET snapshot_json=? WHERE mode='PURE'", arrayOf(old)) } }
+        fun content(json: String) = SnapshotCodec.encode(SnapshotCodec.decode(json))
+        g.session.start()
+        g.settle()
+        val run = g.session.engine!!
+        assertEquals(content(old), SnapshotCodec.encode(run.snapshot()))
+        repeat(40) { if (run.death == null) play(run) }
+        assertEquals(content(later), SnapshotCodec.encode(run.snapshot()))
+        g.session.playAgain()
+        g.settle()
+        assertEquals(BlockDealing.WEIGHTED, g.session.engine!!.info.dealing)
     }
 
     @Test fun resettingStatsLeavesAPlayableRecordingSession() {
@@ -430,6 +495,31 @@ class SessionTest : GraphTest() {
         assertEquals(seedOf(77), parseSeed(code))
         assertNull(parseSeed(code.dropLast(1)))
         assertNull(parseSeed(""))
+        // Block codes name their deal. Bare digits follow the setting.
+        val weighted = SeedCode.encode(seedOf(77), BlockDealing.WEIGHTED)
+        for (setting in BlockDealing.entries) {
+            assertEquals(code, formatSeed(code, setting))
+            assertEquals(weighted, formatSeed(" ${weighted.lowercase()} ", setting))
+            assertEquals(weighted.drop(3), formatSeed(code.drop(3), setting).drop(3))
+            assertEquals(setting, SeedCode.dealing(formatSeed(code.drop(3).replace("-", ""), setting)))
+            // Typed one key at a time.
+            for (wanted in listOf(code, weighted)) {
+                var field = ""
+                for (key in wanted.replace("-", "")) field = formatSeed(field + key, setting)
+                assertEquals(wanted, field)
+                field = ""
+                for (key in wanted) field = formatSeed(field + key, setting)
+                assertEquals("dashes and all", wanted, field)
+                val seen = mutableListOf<String>()
+                while (field.isNotEmpty() && seen.size < 30) {
+                    field = formatSeed(field.dropLast(1), setting)
+                    seen += field
+                }
+                assertEquals("and back out again", listOf(wanted.take(4), wanted.take(2), "N", ""), seen.takeLast(4))
+            }
+            for (left in listOf("", "-", "X")) assertEquals("", formatSeed(left, setting))
+        }
+        assertEquals("the other games know one deal", code, formatSeed(weighted))
     }
 
     @Test fun everyPieceHasAShortUniqueReadableName() {

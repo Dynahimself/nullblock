@@ -1,6 +1,7 @@
 package dev.dyna.nullblock.data
 
 import android.content.Context
+import dev.dyna.nullblock.engine.BlockDealing
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -33,6 +34,7 @@ class SettingsTest {
         assertEquals(SoundPack.STUDIO, soundPack)
         assertEquals(JuiceLevel.LIVELY, juice)
         assertEquals(SwapHint.OFF, swapHint)
+        assertEquals(BlockDealing.WEIGHTED, dealing)
     }
 
     private fun <T : Enum<T>> roundTrips(key: String, options: List<T>, write: (AppSettings, T) -> AppSettings, read: (AppSettings) -> T) {
@@ -61,6 +63,7 @@ class SettingsTest {
         roundTrips("sound_pack", SoundPack.entries, { s, v -> s.copy(soundPack = v) }) { it.soundPack }
         roundTrips("juice", JuiceLevel.entries, { s, v -> s.copy(juice = v) }) { it.juice }
         roundTrips("swap_hint", SwapHint.entries, { s, v -> s.copy(swapHint = v) }) { it.swapHint }
+        roundTrips("dealing", BlockDealing.entries, { s, v -> s.copy(dealing = v) }) { it.dealing }
     }
 
     @Test fun oneBrokenKeyLeavesTheRestAlone() {

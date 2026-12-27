@@ -125,6 +125,30 @@ class DatabaseTest {
         repo.close()
     }
 
+    @Test fun aRunIsStoredWithTheRulesItWasDealtUnder() = runBlocking {
+        val repo = TelemetryRepository(NullBlockDatabase(context, "dealing.db"))
+        for (dealing in BlockDealing.entries) {
+            val game = GameEngine(RunInfo(GameMode.PURE, 8, dealing = dealing))
+            check(play(game))
+            repo.recordMove(game, MoveTiming(1, 1, 0)).await()
+            assertEquals(dealing, repo.resume(GameMode.PURE)!!.info.dealing)
+            game.forfeit()
+            repo.checkpoint(game).await()
+            val post = repo.postMortem(game.info.runId)!!
+            assertEquals(dealing, SeedCode.dealing(post.summary.seedCode))
+            assertEquals(game.info, post.finalState.info)
+            val stored = repo.read {
+                rawQuery("SELECT rules_version,seed_code,seed_long FROM runs WHERE run_id=?", arrayOf(game.info.runId)).use {
+                    it.moveToFirst()
+                    Triple(it.getInt(0), it.getString(1), it.getLong(2))
+                }
+            }
+            assertEquals(if (dealing == BlockDealing.WEIGHTED) Triple(2, "NW-0000-0000-0000-0008", 8L) else Triple(1, "NB-0000-0000-0000-0008", 8L), stored)
+        }
+        assertEquals("one history", 2L, repo.overview().totalRuns)
+        repo.close()
+    }
+
     @Test fun repeatedDeathCheckpointsPreserveHistoryAndNextSession() = runBlocking {
         val repo = TelemetryRepository(NullBlockDatabase(context, "completed.db"))
         val game = GameEngine(RunInfo(GameMode.PURE, 8))

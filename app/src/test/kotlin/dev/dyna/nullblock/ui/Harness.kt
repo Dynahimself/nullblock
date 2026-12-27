@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -240,6 +241,13 @@ internal class Phone(private val activity: MainActivity, statusDp: Int = 28, nav
     fun click(text: String) {
         val node = nodes().last { n -> n.says().any { it == text } && SemanticsActions.OnClick in n.config }
         checkNotNull(node.config[SemanticsActions.OnClick].action).invoke()
+        idle(32)
+    }
+
+    /** Replaces what is in the text field called [name], as a paste would. */
+    fun type(name: String, text: String) {
+        val node = nodes().first { n -> n.says().any { it == name } && SemanticsActions.SetText in n.config }
+        checkNotNull(node.config[SemanticsActions.SetText].action).invoke(AnnotatedString(text))
         idle(32)
     }
 

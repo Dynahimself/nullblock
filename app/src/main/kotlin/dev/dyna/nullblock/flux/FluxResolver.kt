@@ -22,6 +22,20 @@ sealed class FxEvent(val wave: Int, val cells: ULong, val points: Long = 0) {
     class AbilityUsed(val ability: Ability, val slot: Int = -1, cells: ULong = 0uL) : FxEvent(0, cells)
 }
 
+internal fun novaCells(i: Int): ULong {
+    val col = i % 8
+    val row = i / 8
+    var footprint = 0uL
+    for (r in maxOf(0, row - 1)..minOf(7, row + 1)) {
+        for (c in maxOf(0, col - 1)..minOf(7, col + 1)) {
+            footprint = footprint or (1uL shl (r * 8 + c))
+        }
+    }
+    return footprint
+}
+
+internal fun prismCells(i: Int): ULong = BoardBitmask.row(i / 8) or BoardBitmask.col(i % 8)
+
 /**
  * One wave is one union of simultaneous impacts. Removed emitters can fire only once.
  * The queue has at most 64 entries across the entire chain. Emission and impact
@@ -52,18 +66,6 @@ class FluxResolver {
     internal fun use(ability: Ability, slot: Int = -1, cells: ULong = 0uL) {
         buffer.add(Kind.ABILITY, 0, ability.ordinal, slot, cells)
         charge -= ability.cost
-    }
-
-    private fun nova(i: Int): ULong {
-        val col = i % 8
-        val row = i / 8
-        var footprint = 0uL
-        for (r in maxOf(0, row - 1)..minOf(7, row + 1)) {
-            for (c in maxOf(0, col - 1)..minOf(7, col + 1)) {
-                footprint = footprint or (1uL shl (r * 8 + c))
-            }
-        }
-        return footprint
     }
 
     /** A purge triggers tiles and perfect clears, but never earns ordinary line points or streak. */
@@ -114,8 +116,7 @@ class FluxResolver {
             while (head < tail) {
                 val queued = emitters[head++]
                 val i = queued and 63
-                val footprint = if (queued < 64) nova(i)
-                    else BoardBitmask.row(i / 8) or BoardBitmask.col(i % 8)
+                val footprint = if (queued < 64) novaCells(i) else prismCells(i)
                 buffer.add(if (queued < 64) Kind.NOVA else Kind.PRISM, wave, i, mask = footprint)
                 hits = hits or footprint
             }

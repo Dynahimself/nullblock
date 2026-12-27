@@ -43,8 +43,9 @@ class BenchmarkTest {
             return bean.currentThreadAllocatedBytes - start
         }
         for (mode in listOf(GameMode.PURE, GameMode.FLUX)) {
-            repeat(4) { measure(mode) }
-            val bytes = measure(mode)
+            repeat(8) { measure(mode) }
+            // A deoptimization can cost one round a few bytes. A real allocation shows in every round.
+            val bytes = (1..3).minOf { measure(mode) }
             println("$mode allocated $bytes bytes in 1500 nonterminal placements")
             org.junit.Assert.assertEquals(0L, bytes)
         }

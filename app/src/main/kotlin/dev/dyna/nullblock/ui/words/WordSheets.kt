@@ -48,9 +48,9 @@ fun WordNewRunSheet(session: WordSession, onDismiss: () -> Unit, onStarted: () -
             daily = if (mode == WordMode.DAILY) WordRunInfo.daily(today).seedCode else null, today,
             endsAt = engine.score.takeIf { engine.info.mode == mode && !engine.isOver && engine.words > 0 },
             onCopied = { session.notice = "Seed copied" }
-        ) { seed ->
+        ) { code ->
             session.startRun(if (mode == WordMode.DAILY) WordRunInfo.daily(today)
-                else WordRunInfo(mode, seed ?: SeedCode.random(), category))
+                else WordRunInfo(mode, code?.let(SeedCode::decode) ?: SeedCode.random(), category))
             onStarted()
         }
     }

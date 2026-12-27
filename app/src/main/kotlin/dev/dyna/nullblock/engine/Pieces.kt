@@ -12,7 +12,9 @@ enum class Accent(val argb: Long) {
 enum class SpecialTileType { NONE, NOVA, PRISM, AMP, ARMOR }
 
 /** Offsets use an eight-cell stride. An out-of-bounds anchor has mask zero. */
-class PieceDef internal constructor(val id: String, val tier: Tier, val accent: Accent, shape: String) {
+class PieceDef internal constructor(val id: String, val tier: Tier, val accent: Accent, shape: String,
+    /** Share of a weighted deal before the board is considered. Zero for shapes that only a rotation can make. */
+    val weight: Int = 0) {
     private val rows = shape.split('/')
     val width = rows.first().length
     val height = rows.size
@@ -67,40 +69,40 @@ data class TrayPiece(
 /** Dimensions in IDs are width × height. Only [dealt] participates in shuffling or breathing room. */
 object PieceCatalog {
     private val shapes = linkedMapOf<String, PieceDef>()
-    private fun add(id: String, tier: Tier, shape: String): PieceDef {
-        val piece = PieceDef(id, tier, Accent.entries[shapes.size % Accent.entries.size], shape)
+    private fun add(id: String, tier: Tier, weight: Int, shape: String): PieceDef {
+        val piece = PieceDef(id, tier, Accent.entries[shapes.size % Accent.entries.size], shape, weight)
         check(shapes.put(shape, piece) == null)
         return piece
     }
 
     val dealt: List<PieceDef> = Collections.unmodifiableList(listOf(
-        add("DOT_1x1", Tier.SMALL, "#"),
-        add("DOMINO_1x2", Tier.SMALL, "#/#"),
-        add("DOMINO_2x1", Tier.SMALL, "##"),
-        add("TROMINO_1x3", Tier.SMALL, "#/#/#"),
-        add("TROMINO_3x1", Tier.SMALL, "###"),
-        add("CORNER_2x2_TL", Tier.SMALL, "##/#."),
-        add("CORNER_2x2_TR", Tier.SMALL, "##/.#"),
-        add("CORNER_2x2_BL", Tier.SMALL, "#./##"),
-        add("CORNER_2x2_BR", Tier.SMALL, ".#/##"),
-        add("SQUARE_2x2", Tier.MEDIUM, "##/##"),
-        add("LINE_1x4", Tier.MEDIUM, "#/#/#/#"),
-        add("LINE_4x1", Tier.MEDIUM, "####"),
-        add("L_3x2_A", Tier.MEDIUM, "#../###"),
-        add("L_3x2_B", Tier.MEDIUM, "###/..#"),
-        add("J_3x2_A", Tier.MEDIUM, "..#/###"),
-        add("J_3x2_B", Tier.MEDIUM, "###/#.."),
-        add("T_3x2_UP", Tier.MEDIUM, ".#./###"),
-        add("T_3x2_DOWN", Tier.MEDIUM, "###/.#."),
-        add("S_3x2", Tier.MEDIUM, ".##/##."),
-        add("Z_3x2", Tier.MEDIUM, "##./.##"),
-        add("RECT_2x3", Tier.MEDIUM, "##/##/##"),
-        add("RECT_3x2", Tier.MEDIUM, "###/###"),
-        add("LINE_1x5", Tier.LARGE, "#/#/#/#/#"),
-        add("LINE_5x1", Tier.LARGE, "#####"),
-        add("BIG_CORNER_3x3_TL", Tier.LARGE, "###/#../#.."),
-        add("BIG_CORNER_3x3_BR", Tier.LARGE, "..#/..#/###"),
-        add("SQUARE_3x3", Tier.LARGE, "###/###/###")
+        add("DOT_1x1", Tier.SMALL, 2, "#"),
+        add("DOMINO_1x2", Tier.SMALL, 3, "#/#"),
+        add("DOMINO_2x1", Tier.SMALL, 3, "##"),
+        add("TROMINO_1x3", Tier.SMALL, 4, "#/#/#"),
+        add("TROMINO_3x1", Tier.SMALL, 4, "###"),
+        add("CORNER_2x2_TL", Tier.SMALL, 3, "##/#."),
+        add("CORNER_2x2_TR", Tier.SMALL, 3, "##/.#"),
+        add("CORNER_2x2_BL", Tier.SMALL, 3, "#./##"),
+        add("CORNER_2x2_BR", Tier.SMALL, 3, ".#/##"),
+        add("SQUARE_2x2", Tier.MEDIUM, 6, "##/##"),
+        add("LINE_1x4", Tier.MEDIUM, 4, "#/#/#/#"),
+        add("LINE_4x1", Tier.MEDIUM, 4, "####"),
+        add("L_3x2_A", Tier.MEDIUM, 3, "#../###"),
+        add("L_3x2_B", Tier.MEDIUM, 3, "###/..#"),
+        add("J_3x2_A", Tier.MEDIUM, 3, "..#/###"),
+        add("J_3x2_B", Tier.MEDIUM, 3, "###/#.."),
+        add("T_3x2_UP", Tier.MEDIUM, 3, ".#./###"),
+        add("T_3x2_DOWN", Tier.MEDIUM, 3, "###/.#."),
+        add("S_3x2", Tier.MEDIUM, 2, ".##/##."),
+        add("Z_3x2", Tier.MEDIUM, 2, "##./.##"),
+        add("RECT_2x3", Tier.MEDIUM, 4, "##/##/##"),
+        add("RECT_3x2", Tier.MEDIUM, 4, "###/###"),
+        add("LINE_1x5", Tier.LARGE, 3, "#/#/#/#/#"),
+        add("LINE_5x1", Tier.LARGE, 3, "#####"),
+        add("BIG_CORNER_3x3_TL", Tier.LARGE, 2, "###/#../#.."),
+        add("BIG_CORNER_3x3_BR", Tier.LARGE, 2, "..#/..#/###"),
+        add("SQUARE_3x3", Tier.LARGE, 3, "###/###/###")
     ))
 
     init {

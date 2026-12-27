@@ -10,7 +10,7 @@ Main code is under `app/src/main/kotlin/dev/dyna/nullblock/`, tests mirror it un
 
 | Path | What is there |
 | --- | --- |
-| `engine/`, `flux/` | Block rules, seeds and fairness, Flux tiles and abilities |
+| `engine/`, `flux/` | Block rules, Fairness.kt (NB random), WeightedDealing.kt (NW weighted and TrayLookahead), Flux tiles and abilities |
 | `crystal/` | Match-3 rules, resolver, move analyzer, snapshot codec |
 | `words/` | Word search rules, dictionary (`WordBank.kt`), grid weaver |
 | `telemetry/` | Record types and mode filters |
@@ -31,6 +31,8 @@ Tests to copy from: `ui/Harness.kt`, `ui/CrystalHarness.kt` and `ui/WordHarness.
 
 The UI test harness supports window width, `resize()`, mouse input, scale and `cut()` for clipped labels. Pause the sound looper before testing queued events in Robolectric.
 
+See [Block dealing](docs/block-dealing.md) for DealingComparisonTest results (app/build/screenshots/dealing_comparison.txt). Never regenerate the 4.0.1 fixture app/src/test/resources/block-ruleset-1.txt. Compare decoded snapshots since Robolectric and JVM JSON key order differs. Use Phone.type() for text input.
+
 ## Build and test
 
 Builds run on the `laptop` SSH host, never locally. The script syncs the tree, runs Gradle and brings back reports, screenshots and APKs.
@@ -42,7 +44,7 @@ scripts/laptop-build.sh testDebugUnitTest --tests '*WordEngineTest*'       # one
 scripts/laptop-build.sh -PcomposeCompilerReports=true testDebugUnitTest --rerun assembleDebug assembleRelease   # before handoff
 ```
 
-- Work with single test classes and run the full command once at the end. A full run takes a minute or two.
+- Work with single test classes and run the full command once at the end. A full run takes about 3.5 minutes.
 - One build runs at a time. The script waits for its lock, including across worktrees, so a quiet start is not a hang.
 - Test results: `app/build/test-results/`. Rendered screens: `app/build/screenshots/` (`settings.png` is written by `ScreensTest`, not `NativeScreenshotTest`; `Phone.height` in `ui/Harness.kt` captures a full scrolling page). Look at them after any UI change.
 - Pipe long output to a file and read only the failures.
@@ -58,6 +60,7 @@ scripts/laptop-build.sh -PcomposeCompilerReports=true testDebugUnitTest --rerun 
 - **Enum names are saved data** (settings, snapshots, SQLite). Never rename or remove one. Add new persisted enums to `app/proguard-rules.pro`.
 - **Database changes** need a higher `VERSION`, a migration from every older version, and a migration test. Upgrades never lose telemetry.
 - Seeds replay exactly. Changing how a seed deals pieces, gems or words breaks shared seeds and dailies.
+- Daily and RunInfo default to RANDOM. The app selects dealing from settings or seed. Changes to weights, roomShare, dealAttempts or draw order require a new ruleset and prefix. Keep TrayLookahead.place aligned with Flux clears and run DealingTest.
 - K&R braces. No network access and no analytics.
 
 ## Known unstable tests
@@ -66,6 +69,7 @@ Each has been fixed once. If one fails again, check these causes first.
 
 | Test | Cause |
 | --- | --- |
+| `BenchmarkTest.allocatedBytesInSteadyState` | One 48-byte Flux failure, frequency unknown. Best of three rounds to reduce JIT noise |
 | `CrystalEngineTest.ordinarySwapsDoNotAllocate` | JIT warm-up: too few rounds before measuring |
 | `WordEngineTest.swipesDoNotAllocate` | Failed on real allocations in `WordGrid.kt`, so look for a new one before blaming the JIT |
 | `SessionTest.surgeAbilitiesSpendChargeAndSurviveARestart` | Random seed dealt an armor tile. Use fixed seeds in tests |

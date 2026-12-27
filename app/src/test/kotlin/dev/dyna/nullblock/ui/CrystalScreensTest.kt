@@ -325,7 +325,7 @@ class CrystalScreensTest : GraphTest() {
             idle(400)
             for (text in listOf("SplitMix64", "Match 4 in a row", "Match an L or a T", "Match 5 in a row", "+1000", "×1.5", "Cross cleave"))
                 assertTrue(text, shows(text))
-            assertFalse(shows("A 58-piece bag"))
+            assertFalse(shows("Weighted shapes"))
             png("extra_crystal_fairness")
             click("Close")
             // From Settings, either game's rules, whichever is being played.
@@ -335,7 +335,7 @@ class CrystalScreensTest : GraphTest() {
             click("FAIRNESS AND SCORING")
             idle(400)
             click("BLOCK")
-            assertTrue(shows("A 58-piece bag"))
+            assertTrue(shows("Weighted shapes"))
             png("extra_fairness_switcher")
             click("PLAY ANOTHER SEED")
             click("START RANDOM SEED")

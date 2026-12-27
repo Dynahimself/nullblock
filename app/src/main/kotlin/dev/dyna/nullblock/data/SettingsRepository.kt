@@ -2,6 +2,7 @@ package dev.dyna.nullblock.data
 
 import android.content.Context
 import androidx.compose.runtime.Immutable
+import dev.dyna.nullblock.engine.BlockDealing
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -71,7 +72,9 @@ data class AppSettings(
     val wordTiles: WordTileStyle = WordTileStyle.CLEAN_INK,
     val boardSurface: BoardSurface = BoardSurface.RECESSED,
     val juice: JuiceLevel = JuiceLevel.LIVELY,
-    val swapHint: SwapHint = SwapHint.OFF
+    val swapHint: SwapHint = SwapHint.OFF,
+    /** For the next Block run. The one in progress keeps the deal it started with. */
+    val dealing: BlockDealing = BlockDealing.WEIGHTED
 ) {
     /** Gives [slot] this [shape]. A slot that already wears it takes the old one in exchange. */
     fun withGemShape(slot: Int, shape: GemShape): AppSettings {
@@ -109,7 +112,8 @@ class SettingsRepository(context: Context) {
                 read("crystal_fx", crystalFx), read("word_fx", wordFx), read("sound_pack", soundPack),
                 read("crystal_style", crystalStyle),
                 settledShapes((this["gem_shapes"] as? String).orEmpty().split(',').map { named<GemShape>(it.trim()) }),
-                read("word_tiles", wordTiles), read("surface", boardSurface), read("juice", juice), read("swap_hint", swapHint))
+                read("word_tiles", wordTiles), read("surface", boardSurface), read("juice", juice), read("swap_hint", swapHint),
+                read("dealing", dealing))
         }
     })
     val settings: StateFlow<AppSettings> = state.asStateFlow()
@@ -126,7 +130,8 @@ class SettingsRepository(context: Context) {
                 .putString("word_fx", wordFx.name).putString("sound_pack", soundPack.name)
                 .putString("crystal_style", crystalStyle.name).putString("gem_shapes", gemShapes.joinToString(",") { it.name })
                 .putString("word_tiles", wordTiles.name).putString("surface", boardSurface.name)
-                .putString("juice", juice.name).putString("swap_hint", swapHint.name).apply()
+                .putString("juice", juice.name).putString("swap_hint", swapHint.name)
+                .putString("dealing", dealing.name).apply()
         }
         state.value = next
     }

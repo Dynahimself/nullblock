@@ -143,7 +143,7 @@ class LandscapeTest : GraphTest() {
                     assertTrue("$where: $other at $b", b.top >= 0 && b.bottom <= h && b.left >= 0 && b.height > 0)
                 }
                 // Only a seed code may be cut, since its key copies all of it.
-                assertEquals(where, emptyList<String>(), cut().filterNot { it.startsWith("NB-") })
+                assertEquals(where, emptyList<String>(), cut().filterNot { it.startsWith("NB-") || it.startsWith("NW-") })
             }
         }
     }

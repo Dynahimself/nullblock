@@ -18,10 +18,12 @@ import dev.dyna.nullblock.audio.Haptic
 import dev.dyna.nullblock.audio.Sfx
 import dev.dyna.nullblock.crystal.CrystalMode
 import dev.dyna.nullblock.data.*
+import dev.dyna.nullblock.engine.BlockDealing
 import dev.dyna.nullblock.engine.GameMode
 import dev.dyna.nullblock.ui.ActiveGame
 import dev.dyna.nullblock.ui.GameSwitcher
 import dev.dyna.nullblock.ui.components.*
+import dev.dyna.nullblock.ui.label
 import dev.dyna.nullblock.ui.stats.ExportFormat
 import dev.dyna.nullblock.ui.theme.LocalPalette
 import dev.dyna.nullblock.ui.theme.LocalTap
@@ -117,6 +119,14 @@ private fun PiecesTab(s: AppSettings, repository: SettingsRepository, pick: ((Ap
 
 @Composable
 private fun FeelTab(s: AppSettings, repository: SettingsRepository, feedback: GameFeedback, tap: () -> Unit) {
+    Group("Block pieces") {
+        Choice("Dealing", BlockDealing.entries, s.dealing, { next -> repository.update { it.copy(dealing = next) } }) { it.label }
+        Text(when (s.dealing) {
+            BlockDealing.WEIGHTED -> "Shapes with room on your board come up more, and every tray can be finished."
+            BlockDealing.RANDOM -> "The original shuffled bag. It never looks at your board, so some trays are impossible."
+        } + " Applies from your next run. The Daily is always Random, so everyone gets the same pieces.",
+            style = Type.label, color = LocalPalette.current.subtext)
+    }
     Group("Sound and touch") {
         Choice("Sound pack", SoundPack.entries, s.soundPack, { next ->
             repository.update { it.copy(soundPack = next) }

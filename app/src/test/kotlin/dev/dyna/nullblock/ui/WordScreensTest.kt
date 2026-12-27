@@ -381,7 +381,7 @@ class WordScreensTest : GraphTest() {
             click("CRYSTAL")
             assertTrue(shows("Match 4 in a row"))
             click("BLOCK")
-            assertTrue(shows("A 58-piece bag"))
+            assertTrue(shows("Weighted shapes"))
             click("WORDS")
             assertTrue(shows("659 words"))
             png("extra_words_fairness_switcher")

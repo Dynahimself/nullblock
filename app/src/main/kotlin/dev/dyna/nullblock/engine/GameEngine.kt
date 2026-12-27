@@ -12,17 +12,20 @@ data class RunInfo(
     val seed: Long,
     val dailyDate: LocalDate? = null,
     val runId: String = UUID.randomUUID().toString(),
-    val startedAtMs: Long = System.currentTimeMillis()
+    val startedAtMs: Long = System.currentTimeMillis(),
+    val dealing: BlockDealing = BlockDealing.RANDOM
 ) {
     init {
         require(runId.isNotBlank())
         require((mode == GameMode.PURE_DAILY) == (dailyDate != null))
+        // A weighted deal answers to the board, and a Daily has to be the same for everyone.
+        require(dailyDate == null || dealing == BlockDealing.RANDOM)
         if (dailyDate != null) {
             require(seed == DailySeed.forDate(dailyDate.year, dailyDate.monthValue, dailyDate.dayOfMonth))
         }
     }
 
-    val seedCode = SeedCode.encode(seed)
+    val seedCode = SeedCode.encode(seed, dealing)
 
     companion object {
         fun daily(date: LocalDate) = RunInfo(GameMode.PURE_DAILY,
@@ -91,7 +94,7 @@ class LastMove internal constructor() {
 class GameEngine private constructor(val info: RunInfo, state: GameSnapshot?) {
     constructor(info: RunInfo) : this(info, null)
 
-    private val generator = FairTrayGenerator(info.seed, info.mode)
+    private val generator = TrayGenerator.of(info)
     private val slots = arrayOfNulls<TrayPiece>(3)
     private val draws = IntArray(PieceCatalog.dealt.size)
     private val flux = if (info.mode == GameMode.FLUX) FluxResolver() else null
@@ -123,7 +126,7 @@ class GameEngine private constructor(val info: RunInfo, state: GameSnapshot?) {
 
     init {
         if (state == null) {
-            refill()
+            deal(0b111)
         } else {
             require(state.tray.size == 3 && state.tray.any { it != null })
             require(charge in 0..100 && comboStreak >= 0 && streakMovesRemaining in 0..FairnessSpec.streakWindow)
@@ -172,14 +175,9 @@ class GameEngine private constructor(val info: RunInfo, state: GameSnapshot?) {
         if (blitzRemainingMs == 0L) endRun(DeathReason.TIME_UP)
     }
 
-    private fun refill() {
-        for (i in slots.indices) draw(i)
-    }
-
-    private fun draw(i: Int) {
-        val p = generator.next()
-        slots[i] = p
-        draws[PieceCatalog.dealt.indexOf(p.def)]++
+    private fun deal(which: Int) {
+        generator.deal(slots, which, board)
+        for (i in slots.indices) if (which and (1 shl i) != 0) draws[PieceCatalog.dealt.indexOf(slots[i]!!.def)]++
     }
 
     private fun checkDeath() {
@@ -306,7 +304,7 @@ class GameEngine private constructor(val info: RunInfo, state: GameSnapshot?) {
         lastMove.abilities = pending
         pending = emptyList()
         MoveAnalyzer.analyze(before, board.mask, piece.def, lines.count, lastMove.metrics)
-        if (slots[0] == null && slots[1] == null && slots[2] == null) refill()
+        if (slots[0] == null && slots[1] == null && slots[2] == null) deal(0b111)
         checkDeath()
         return true
     }
@@ -339,7 +337,9 @@ class GameEngine private constructor(val info: RunInfo, state: GameSnapshot?) {
 
     fun reroll(): Boolean {
         val resolver = spend(Ability.REROLL) ?: return false
-        for (i in slots.indices) if (slots[i] != null) draw(i)
+        var held = 0
+        for (i in slots.indices) if (slots[i] != null) held = held or (1 shl i)
+        deal(held)
         finishAbility(resolver)
         return true
     }

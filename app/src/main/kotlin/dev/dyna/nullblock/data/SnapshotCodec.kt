@@ -9,7 +9,7 @@ import java.time.LocalDate
 /** Decimal strings carry every 64-bit word without JSON floating-point conversion. */
 object SnapshotCodec {
     fun encode(s: GameSnapshot): String = JSONObject().apply {
-        put("v", FairnessSpec.version)
+        put("v", s.info.dealing.rules)
         put("id", s.info.runId)
         put("seed", s.info.seedCode)
         put("mode", s.info.mode.name)
@@ -58,10 +58,12 @@ object SnapshotCodec {
     }.toString()
 
     fun decode(json: String): GameSnapshot = with(JSONObject(json)) {
-        require(getInt("v") == FairnessSpec.version) { "Unsupported ruleset" }
-        val info = RunInfo(GameMode.valueOf(getString("mode")), SeedCode.decode(getString("seed")),
+        val code = getString("seed")
+        val dealing = SeedCode.dealing(code)
+        require(getInt("v") == dealing.rules) { "Unsupported ruleset" }
+        val info = RunInfo(GameMode.valueOf(getString("mode")), SeedCode.decode(code),
             if (isNull("date")) null else LocalDate.parse(getString("date")),
-            getString("id"), getLong("start"))
+            getString("id"), getLong("start"), dealing)
         val board = BoardState()
         val cells = getJSONArray("cells")
         var filled = getString("bits").toULong()

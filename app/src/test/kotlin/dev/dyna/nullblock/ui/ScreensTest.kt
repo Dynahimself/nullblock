@@ -323,6 +323,62 @@ class ScreensTest : GraphTest() {
         }
     }
 
+    @Test fun choosingADeal() {
+        val graph = testGraph("dealing")
+        fun Phone.start() {
+            pumpUntil("the new run") { !graph.session.busy }
+            idle(400)
+        }
+        open(graph) {
+            assertEquals(BlockDealing.WEIGHTED, graph.session.engine!!.info.dealing)
+            click("New run")
+            idle(400)
+            assertTrue(shows("Weighted deal, as chosen in Settings."))
+            assertTrue(shows("NW-XXXX"))
+            png("dealing_new_run")
+            click("DAILY")
+            assertFalse(shows("as chosen in Settings"))
+            click("PURE")
+            // An old code still plays the deal it came from.
+            val old = SeedCode.encode(seedOf(42))
+            type("Seed code", old)
+            assertTrue(shows("Ready to play with the random deal."))
+            png("dealing_old_code")
+            click("START THIS SEED")
+            start()
+            val expected = GameEngine(RunInfo(GameMode.PURE, seedOf(42)))
+            assertEquals(old, graph.session.engine!!.info.seedCode)
+            assertEquals((0..2).map(expected::piece), (0..2).map { graph.session.engine!!.piece(it) })
+            click("Seed and fairness")
+            idle(400)
+            assertTrue(shows("A 58-piece bag") && !shows("Weighted shapes"))
+            click("Close")
+
+            click("SETTINGS")
+            click("FEEL")
+            idle(300)
+            assertTrue(selected("Weighted") && shows("every tray can be finished"))
+            png("dealing_settings")
+            clickBeside("Dealing", "Random")
+            assertTrue(selected("Random") && shows("some trays are impossible"))
+            assertEquals(BlockDealing.RANDOM, graph.settings.settings.value.dealing)
+            png("dealing_settings_random")
+            assertEquals("nothing is cut", emptyList<String>(), cut())
+            clickBeside("Dealing", "Weighted")
+            click("PLAY")
+            click("New run")
+            click("START RANDOM SEED")
+            start()
+            assertEquals(BlockDealing.WEIGHTED, graph.session.engine!!.info.dealing)
+            click("Seed and fairness")
+            idle(400)
+            for (text in listOf("Every tray can be finished", "Weighted shapes", "rules v2", "What the deal can't see", "NW-")) assertTrue(text, shows(text))
+            height = 5200
+            idle(400)
+            png("dealing_fairness")
+        }
+    }
+
     /** One soft pop for every choice that changes something, and none where a choice has a sound of its own. */
     @Test fun controlsPopOnceAndOnlyWhenTheyMay() {
         val feedback = RecordingFeedback()

@@ -39,9 +39,9 @@ fun CrystalNewRunSheet(session: CrystalSession, onDismiss: () -> Unit, onStarted
             daily = if (mode == CrystalMode.DAILY) CrystalRunInfo.daily(today).seedCode else null, today,
             endsAt = engine.score.takeIf { engine.info.mode == mode && !engine.isOver && engine.moves > 0 },
             onCopied = { session.notice = "Seed copied" }
-        ) { seed ->
+        ) { code ->
             session.startRun(if (mode == CrystalMode.DAILY) CrystalRunInfo.daily(today)
-                else CrystalRunInfo(mode, seed ?: SeedCode.random()))
+                else CrystalRunInfo(mode, code?.let(SeedCode::decode) ?: SeedCode.random()))
             onStarted()
         }
     }

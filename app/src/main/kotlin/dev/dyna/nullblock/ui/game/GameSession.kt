@@ -99,6 +99,8 @@ class GameSession(
     private val metrics = BoardMetrics()
 
     val mode get() = engine?.info?.mode ?: memory.mode
+    /** What the next run without a seed code gets. */
+    val dealing get() = settings.value.dealing
     val staleDaily: LocalDate?
         get() = engine?.info?.dailyDate?.takeIf { it != today() }
 
@@ -148,14 +150,15 @@ class GameSession(
     }
 
     fun fresh(mode: GameMode): RunInfo =
-        if (mode == GameMode.PURE_DAILY) RunInfo.daily(today()) else RunInfo(mode, SeedCode.random())
+        if (mode == GameMode.PURE_DAILY) RunInfo.daily(today())
+        else RunInfo(mode, SeedCode.random(), dealing = dealing)
 
     fun playAgain() = startRun(fresh(mode))
 
-    fun replay(info: RunInfo) = startRun(RunInfo(info.mode, info.seed, info.dailyDate))
+    fun replay(info: RunInfo) = startRun(RunInfo(info.mode, info.seed, info.dailyDate, dealing = info.dealing))
 
     fun replay(run: RunSummaryItem) =
-        startRun(RunInfo(run.mode, SeedCode.decode(run.seedCode), run.dailyDate))
+        startRun(RunInfo(run.mode, SeedCode.decode(run.seedCode), run.dailyDate, dealing = SeedCode.dealing(run.seedCode)))
 
     /** Any unfinished run in the target mode ends here and is logged, so restarts stay honest. */
     fun startRun(info: RunInfo) {

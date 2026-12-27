@@ -28,7 +28,8 @@ Each game keeps its own run. Switch games to take a break from a timed board, th
 
 Drag a piece from the tray onto the 8×8 board. Fill a row or column to clear it. Clearing several lines together earns a larger bonus, and emptying the board earns a perfect clear worth **300 × your streak**.
 
-- **Pure** draws from shuffled bags of 58 pieces. Each bag contains 27 small, 26 medium and five large pieces. The deal is independent of the gaps you leave.
+- **Every tray can be finished.** By default, shapes are drawn by weight, and a shape comes up less when your board has little room for it. The game deals a tray only if all three pieces can be placed in some order. Finding that order is up to you. The deal reads the board, never your score, streak or history.
+- Prefer the original? Set **Settings → Feel → Dealing** to **Random** for shuffled bags of 58 pieces that ignore the board. Daily always uses it, so everyone gets the same pieces. [How the two compare](docs/block-dealing.md).
 - **Flux** adds a Nova, Prism, Amp or Armor tile to every fourth draw. Spend Surge to rotate a piece, reroll the remaining pieces or purge a line. An affordable rescue can keep a blocked run alive.
 - **Zen** clears the two fullest rows and columns when nothing fits, then opens more space if needed. Relief awards no points and ends the streak.
 
@@ -52,7 +53,9 @@ Swipe from either end of a word in any of eight directions. The selection snaps 
 
 Copy a run’s seed to share the challenge, or open a finished run in **Telemetry → Runs** and choose **Replay Seed**. A replay starts a fresh attempt. Your choices can send the same opening in a different direction.
 
-Open **Settings → Data → Fairness and Scoring** for the deal and scoring rules. The implementations are also available for [Block](app/src/main/kotlin/dev/dyna/nullblock/engine/Fairness.kt), [Crystal](app/src/main/kotlin/dev/dyna/nullblock/crystal/CrystalFairness.kt) and [Words](app/src/main/kotlin/dev/dyna/nullblock/words/WordFairness.kt).
+Block codes name their deal: `NW` is weighted and `NB` is random. Every code from before v4.2.0 starts with `NB` and still deals the same pieces.
+
+Open **Settings → Data → Fairness and Scoring** for the deal and scoring rules. The implementations are also available for [Block](app/src/main/kotlin/dev/dyna/nullblock/engine/Fairness.kt), [Crystal](app/src/main/kotlin/dev/dyna/nullblock/crystal/CrystalFairness.kt) and [Words](app/src/main/kotlin/dev/dyna/nullblock/words/WordFairness.kt). Block’s weighted deal is in [its own file](app/src/main/kotlin/dev/dyna/nullblock/engine/WeightedDealing.kt).
 
 ## Telemetry
 
@@ -120,6 +123,7 @@ The settings preview shows how your choices work together before you return to a
 | Themes | Catppuccin Mocha (default), Latte, Sakura Cream, Matcha Garden, Ocean Breeze, AMOLED Black, Nord Slate, High Contrast, Sunset Arcade and Starlight Berry |
 | Board and pieces | Recessed, Checker or Soft Glow boards · eight block textures · six gem finishes · four letter tile styles |
 | Gem shapes | Assign six distinct silhouettes from 16 shapes. Choosing an occupied shape swaps the two assignments. Start from Classic, Cozy, Candy or Celestial presets. |
+| Block dealing | Weighted (default) or the original Random bag. Applies from your next run |
 | Controls | Three thumb lift heights, full or footprint-only drop previews or no preview, standard or compact trays |
 | Motion | Calm, Lively or Juicy animations, plus separate effect levels for each game. Passing a personal best triggers a celebration once per run. |
 | Idle hints | Off, 8 seconds or 15 seconds. A one-time cue suggests a Crystal swap or highlights the first letter of an unfound word. Cipher keeps its Surge hints. |

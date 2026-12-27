@@ -30,7 +30,7 @@ internal class TelemetryWriter(private val queue: WriteQueue) {
         put("daily_date", s.info.dailyDate?.toString())
         put("started_at_ms", s.info.startedAtMs)
         put("is_completed", death != null)
-        put("rules_version", FairnessSpec.version)
+        put("rules_version", s.info.dealing.rules)
         put("draw_counts", JSONObject().apply {
             s.drawCounts.forEachIndexed { i, n -> if (n > 0) put(PieceCatalog.dealt[i].id, n) }
         }.toString())
